@@ -1,49 +1,110 @@
 # LocalShare
 
-LocalShare is a native offline Android Wi-Fi file and text sharing app built with Kotlin, Jetpack Compose, and an embedded HTTP server.
+<p align="center">
+  <b>Share files. Share text. Stay local.</b>
+</p>
 
-## Automated APK Builds (GitHub Actions)
+<p align="center">
+  A simple, fast and private way to transfer files and text between devices over your local Wi-Fi network.
+</p>
 
-Every push to the `main` branch (or a manual run from the **Actions** tab) automatically triggers `.github/workflows/build-apk.yml` to compile the Android project (`:app:assembleDebug`) and upload the APK without requiring any secrets.
-
-### How to Download the APK from Actions
-1. Open your repository on GitHub and click the **Actions** tab.
-2. Select the **Build LocalShare Debug APK** workflow (or click the latest completed workflow run).
-3. Scroll down to the **Artifacts** section.
-4. Click **LocalShare-APK** to download the ZIP containing `app-debug.apk` (retained for 30 days).
-
-You can also trigger a build manually anytime by going to **Actions → Build LocalShare Debug APK → Run workflow**.
-
----
-
-## Automated GitHub Releases
-
-Pushing a version tag matching `v*` (such as `v1.0.0`, `v1.0.1`) automatically triggers `.github/workflows/release-apk.yml`, which builds the APK, attaches it to a new GitHub Release, and publishes release notes.
-
-### How to Publish a Release
-Create and push a version tag from your local repository:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-### Where to Download Release APKs
-1. Open your repository on GitHub.
-2. Click **Releases** on the right-hand sidebar (or go to `/releases`).
-3. Under the version you want (e.g., `LocalShare v1.0.0`), expand **Assets** and download the `.apk` file directly (`LocalShare-v1.0.0.apk` for production-signed releases, or `LocalShare-v1.0.0-debug.apk` when release signing secrets are not configured).
+<p align="center">
+  <a href="https://github.com/YOUR_USERNAME/LocalShare/releases/latest">
+    <img src="https://img.shields.io/github/v/release/YOUR_USERNAME/LocalShare?style=for-the-badge&color=60A5FA" alt="Latest Release">
+  </a>
+  <a href="https://github.com/YOUR_USERNAME/LocalShare">
+    <img src="https://img.shields.io/github/stars/YOUR_USERNAME/LocalShare?style=for-the-badge" alt="GitHub Stars">
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Android-34D399?style=for-the-badge" alt="Android">
+  <img src="https://img.shields.io/badge/Network-Local%20Wi--Fi-60A5FA?style=for-the-badge" alt="Local Wi-Fi">
+</p>
 
 ---
 
-## Release Signing Configuration (Optional)
+## Download
 
-- **Without secrets (default):** Release builds fall back cleanly to a **Debug/Test APK** (`LocalShare-<version>-debug.apk`) signed with the debug key, clearly labeled in the release notes.
-- **Production-signed releases:** To publish a **production-signed** release APK (`LocalShare-<version>.apk`), add the following repository secrets under **Settings → Secrets and variables → Actions**:
-  - `KEYSTORE_BASE64`: Base64-encoded `.jks` keystore containing a key with alias `upload` (as configured in `app/build.gradle.kts`).
-  - `STORE_PASSWORD`: Keystore password.
-  - `KEY_PASSWORD`: Key password for the `upload` alias.
+<p align="center">
+  <a href="https://github.com/YOUR_USERNAME/LocalShare/releases/latest/download/LocalShare.apk">
+    <img src="https://img.shields.io/badge/Download%20APK-Latest%20Version-34D399?style=for-the-badge&logo=android&logoColor=white" alt="Download APK">
+  </a>
+</p>
 
-Generate `KEYSTORE_BASE64` from an existing `.jks` file using:
-```bash
-base64 -w 0 my-upload-key.jks
-```
+Download the latest APK and install it on your Android device.
+
+**[Download Latest APK](https://github.com/YOUR_USERNAME/LocalShare/releases/latest/download/LocalShare.apk)**
+
+---
+
+## What is LocalShare?
+
+LocalShare lets you share files and text between devices connected to the same Wi-Fi network.
+
+Your Android phone acts as a local server. Other devices can connect to it through a web browser using a QR code or local URL.
+
+No cloud storage. No account. No internet required.
+
+## Features
+
+- **Local Wi-Fi Sharing** – Transfer files between devices on the same network.
+- **QR Code Connection** – Scan a QR code to access the sharing page.
+- **Browser-Based Sharing** – Receive files using a web browser without installing another app.
+- **File Sharing** – Upload and download files between connected devices.
+- **Text Sharing** – Share text instantly across devices.
+- **Multiple Files** – Transfer multiple files.
+- **Privacy Focused** – Designed for local network communication.
+- **Offline Operation** – No internet connection or cloud service required.
+- **Simple Interface** – Minimal, modern and easy-to-use design.
+
+## How It Works
+
+1. Install and open LocalShare on your Android phone.
+2. Start the sharing server.
+3. Connect your phone and other devices to the same Wi-Fi network.
+4. Scan the displayed QR code or open the provided local URL in a browser.
+5. Start sharing files and text.
+
+## Requirements
+
+- Android device
+- Wi-Fi network
+- A web browser on the receiving device
+
+Both devices must be connected to a network that allows communication between local devices. Some routers may block this through client isolation.
+
+## Privacy
+
+LocalShare is designed to transfer data over your local network rather than through an external cloud server.
+
+File transfers depend on the local network connection between devices. Avoid connecting to untrusted networks when sharing sensitive files.
+
+## Technology
+
+- Kotlin
+- Jetpack Compose
+- Android
+- Embedded HTTP Server
+- QR Code
+
+## Installation
+
+1. Download the latest APK from the [Releases](https://github.com/YOUR_USERNAME/LocalShare/releases/latest) page.
+2. Open the downloaded APK on your Android device.
+3. Allow installation from unknown apps if Android asks.
+4. Install and launch LocalShare.
+
+## Contributing
+
+Contributions, suggestions and bug reports are welcome.
+
+Feel free to open an issue or submit a pull request.
+
+## License
+
+License information will be added.
+
+---
+
+<p align="center">
+  <b>LocalShare</b><br>
+  Share locally. Keep it simple.
+</p>
