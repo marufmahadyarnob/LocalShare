@@ -19,10 +19,9 @@ class TransferManagerTest {
         )
 
         manager.updateProgress(ctrl.id, 500L, 1000L)
+        assertEquals(1, manager.transfers.value.size)
         manager.completeTransfer(ctrl.id, 1000L)
-        val done = manager.transfers.value.first { it.id == ctrl.id }
-        assertEquals(TransferStatus.COMPLETED, done.status)
-        assertEquals(1f, done.progressFraction, 0.001f)
+        assertTrue(manager.transfers.value.none { it.id == ctrl.id })
 
         val ctrl2 = manager.startTransfer(
             fileName = "movie.mp4",

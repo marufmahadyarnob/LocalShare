@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +77,7 @@ fun SettingsScreen(
     onUpdateMaxUploadMb: (Int) -> Unit,
     onUpdateRequireUploadApproval: (Boolean) -> Unit,
     onUpdateRequireSessionToken: (Boolean) -> Unit,
+    onUpdateCustomSessionToken: (String) -> Unit,
     onUpdateSessionTimeout: (Int) -> Unit,
     onUpdateKeepScreenAwake: (Boolean) -> Unit,
     onClearTemporaryFiles: () -> Unit,
@@ -86,6 +89,10 @@ fun SettingsScreen(
 
     var deviceNameInput by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
     val isDeviceNameValid = deviceNameInput.trim().isNotEmpty()
+
+    var customTokenInput by remember(settings.customSessionToken) {
+        mutableStateOf(settings.customSessionToken)
+    }
 
     Scaffold(
         containerColor = MidnightBackground,
@@ -265,6 +272,64 @@ fun SettingsScreen(
                             tag = "toggle_require_session_token",
                             onCheckedChange = onUpdateRequireSessionToken,
                         )
+                        AnimatedVisibility(visible = settings.requireSessionToken) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = customTokenInput,
+                                    onValueChange = { value ->
+                                        val clean = value.filter { !it.isWhitespace() }.take(64)
+                                        customTokenInput = clean
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_custom_token_input"),
+                                    label = { Text("Custom token (optional)") },
+                                    placeholder = { Text("Blank = random token") },
+                                    singleLine = true,
+                                    trailingIcon = {
+                                        if (customTokenInput.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    customTokenInput = ""
+                                                    onUpdateCustomSessionToken("")
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Use random token",
+                                                    tint = SecondaryText,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = ElectricBlue,
+                                        unfocusedBorderColor = BorderSlate,
+                                        focusedTextColor = PrimaryText,
+                                        unfocusedTextColor = PrimaryText,
+                                    ),
+                                )
+                                Button(
+                                    onClick = { onUpdateCustomSessionToken(customTokenInput) },
+                                    enabled = customTokenInput.trim() != settings.customSessionToken,
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("settings_save_custom_token_button"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricBlue,
+                                        contentColor = MidnightBackground,
+                                    ),
+                                ) {
+                                    Text("Apply")
+                                }
+                            }
+                        }
                         ToggleRow(
                             label = "Upload approval",
                             checked = settings.requireUploadApproval,

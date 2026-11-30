@@ -79,6 +79,7 @@ class ServerManager(
             settingsRepository.settings.collect { newSettings ->
                 val portChanged = currentSettings.port != newSettings.port
                 val tokenModeChanged = currentSettings.requireSessionToken != newSettings.requireSessionToken
+                val customTokenChanged = currentSettings.customSessionToken != newSettings.customSessionToken
                 currentSettings = newSettings
                 sessionManager.updateTimeoutMinutes(newSettings.sessionTimeoutMinutes)
 
@@ -86,6 +87,7 @@ class ServerManager(
                     when {
                         portChanged -> restartServer()
                         tokenModeChanged && newSettings.requireSessionToken -> restartServer()
+                        customTokenChanged && newSettings.requireSessionToken -> restartServer()
                         tokenModeChanged -> updateRunningEndpoint(_serverState.value.ipAddress)
                     }
                 } else if (_serverState.value.status == ServerStatus.STOPPED) {
@@ -265,7 +267,10 @@ class ServerManager(
         }
 
         httpServer = boundServer
-        val token = sessionManager.rotateMasterToken(currentSettings.sessionTimeoutMinutes)
+        val token = sessionManager.rotateMasterToken(
+            timeoutMinutes = currentSettings.sessionTimeoutMinutes,
+            customToken = currentSettings.customSessionToken,
+        )
         val ip = snapshot.ipv4Address!!
         val displayUrl = buildDisplayUrl(ip, boundPort)
         val publicUrl = buildPublicAccessUrl(ip, boundPort, token, currentSettings.requireSessionToken)

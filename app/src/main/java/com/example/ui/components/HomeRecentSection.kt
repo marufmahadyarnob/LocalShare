@@ -24,14 +24,19 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -101,6 +106,8 @@ fun HomeRecentSection(
     pendingUploads: List<PendingUploadItem>,
     onOpenFile: (SharedFileItem) -> Unit,
     onExportFile: (SharedFileItem, Uri) -> Unit,
+    onExportAllFiles: (Uri) -> Unit,
+    onDeleteAllFiles: () -> Unit,
     onTogglePinFile: (String) -> Unit,
     onToggleArchiveFile: (String) -> Unit,
     onDeleteFile: (String) -> Unit,
@@ -114,6 +121,7 @@ fun HomeRecentSection(
 ) {
     var filter by remember { mutableStateOf(HomeRecentFilter.ALL) }
     var pendingExportItem by remember { mutableStateOf<SharedFileItem?>(null) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
 
     val saveFileLauncher = rememberLauncherForActivityResult(
@@ -127,8 +135,18 @@ fun HomeRecentSection(
         },
     )
 
+    val saveAllTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { uri ->
+            if (uri != null) {
+                onExportAllFiles(uri)
+            }
+        },
+    )
+
     val activeFiles = remember(files) { files.filter { !it.isArchived } }
     val activeTexts = remember(texts) { texts.filter { !it.isArchived } }
+    val hasDeletableFiles = remember(activeFiles) { activeFiles.any { !it.isPinned } }
 
     val entries = remember(activeFiles, activeTexts, filter) {
         val list: List<RecentEntry> = when (filter) {
@@ -183,11 +201,39 @@ fun HomeRecentSection(
                 color = PrimaryText,
                 modifier = Modifier.semantics { heading() },
             )
-            TextButton(
-                onClick = onOpenAllReceive,
-                modifier = Modifier.testTag("home_recent_view_all_button"),
-            ) {
-                Text("View all", color = ElectricBlue)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { saveAllTreeLauncher.launch(null) },
+                    enabled = activeFiles.isNotEmpty(),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_download_all_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DownloadForOffline,
+                        contentDescription = "Download all files",
+                        tint = if (activeFiles.isNotEmpty()) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                    )
+                }
+                IconButton(
+                    onClick = { showDeleteAllConfirm = true },
+                    enabled = hasDeletableFiles,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_delete_all_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteSweep,
+                        contentDescription = "Delete all unpinned files",
+                        tint = if (hasDeletableFiles) ErrorRed else SecondaryText.copy(alpha = 0.4f),
+                    )
+                }
+                TextButton(
+                    onClick = onOpenAllReceive,
+                    modifier = Modifier.testTag("home_recent_view_all_button"),
+                ) {
+                    Text("View all", color = ElectricBlue)
+                }
             }
         }
 
@@ -255,6 +301,36 @@ fun HomeRecentSection(
                 }
             }
         }
+    }
+
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            containerColor = MidnightSurface,
+            titleContentColor = PrimaryText,
+            textContentColor = SecondaryText,
+            title = { Text("Delete all files?") },
+            text = { Text("Unpinned and unarchived files will be deleted. Pinned and archived files will be kept.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllConfirm = false
+                        onDeleteAllFiles()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ErrorRed,
+                        contentColor = MidnightElevatedSurface,
+                    ),
+                ) {
+                    Text("Delete All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) {
+                    Text("Cancel", color = SecondaryText)
+                }
+            },
+        )
     }
 }
 

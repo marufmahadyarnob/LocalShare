@@ -31,6 +31,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.FilesFilter
 import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HomeScreen
@@ -47,6 +48,7 @@ private object Routes {
     const val RECEIVE = "receive"
     const val TEXT = "text"
     const val SETTINGS = "settings"
+    const val DEVICES = "devices"
 }
 
 class MainActivity : ComponentActivity() {
@@ -78,6 +80,8 @@ private fun LocalShareRoot(
     val texts by viewModel.texts.collectAsStateWithLifecycle()
     val transfers by viewModel.transfers.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val blockedIps by viewModel.blockedIps.collectAsStateWithLifecycle()
+    val deviceNames by viewModel.deviceNames.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var showQrFullscreen by remember { mutableStateOf(false) }
@@ -148,6 +152,8 @@ private fun LocalShareRoot(
                 onClearFinishedTransfers = viewModel::clearFinishedTransfers,
                 onOpenFile = viewModel::openFile,
                 onExportFile = viewModel::exportReceivedFile,
+                onExportAllFiles = { uri -> viewModel.exportAllFiles(uri) },
+                onDeleteAllFiles = { viewModel.deleteAllFiles() },
                 onTogglePinFile = viewModel::togglePinFile,
                 onToggleArchiveFile = viewModel::toggleArchiveFile,
                 onDeleteFile = viewModel::deleteFile,
@@ -159,6 +165,7 @@ private fun LocalShareRoot(
                 onTextCopied = {
                     Toast.makeText(context, "Copied text", Toast.LENGTH_SHORT).show()
                 },
+                onOpenDevices = { navController.navigate(Routes.DEVICES) },
                 onOpenSendScreen = { navController.navigate(Routes.SEND) },
                 onOpenReceiveScreen = { navController.navigate(Routes.RECEIVE) },
                 onOpenQrFullscreen = { showQrFullscreen = true },
@@ -179,6 +186,8 @@ private fun LocalShareRoot(
                 onAddFiles = viewModel::addHostFiles,
                 onOpenFile = viewModel::openFile,
                 onExportFile = viewModel::exportReceivedFile,
+                onExportAllFiles = viewModel::exportAllFiles,
+                onDeleteAllFiles = viewModel::deleteAllFiles,
                 onTogglePinFile = viewModel::togglePinFile,
                 onToggleArchiveFile = viewModel::toggleArchiveFile,
                 onDeleteFile = viewModel::deleteFile,
@@ -199,6 +208,8 @@ private fun LocalShareRoot(
                 transfers = transfers,
                 onOpenFile = viewModel::openFile,
                 onExportFile = viewModel::exportReceivedFile,
+                onExportAllFiles = viewModel::exportAllFiles,
+                onDeleteAllFiles = viewModel::deleteAllFiles,
                 onTogglePinFile = viewModel::togglePinFile,
                 onToggleArchiveFile = viewModel::toggleArchiveFile,
                 onDeleteFile = viewModel::deleteFile,
@@ -239,9 +250,24 @@ private fun LocalShareRoot(
                 onUpdateMaxUploadMb = viewModel::updateMaxUploadMb,
                 onUpdateRequireUploadApproval = viewModel::updateRequireUploadApproval,
                 onUpdateRequireSessionToken = viewModel::updateRequireSessionToken,
+                onUpdateCustomSessionToken = viewModel::updateCustomSessionToken,
                 onUpdateSessionTimeout = viewModel::updateSessionTimeout,
                 onUpdateKeepScreenAwake = viewModel::updateKeepScreenAwake,
                 onClearTemporaryFiles = viewModel::clearTemporaryFiles,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.DEVICES) {
+            ConnectedDevicesScreen(
+                sessions = sessions,
+                blockedIps = blockedIps,
+                deviceNames = deviceNames,
+                isHotspot = networkState.isHotspotOrPrivate,
+                onRenameDevice = viewModel::renameDevice,
+                onDisconnectDevice = viewModel::disconnectDevice,
+                onBlockIp = viewModel::blockDeviceIp,
+                onUnblockIp = viewModel::unblockDeviceIp,
                 onBack = { navController.popBackStack() },
             )
         }

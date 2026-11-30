@@ -34,8 +34,10 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Image
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +118,8 @@ fun FilesScreen(
     onAddFiles: (List<Uri>) -> Unit,
     onOpenFile: (SharedFileItem) -> Unit = {},
     onExportFile: (SharedFileItem, Uri) -> Unit,
+    onExportAllFiles: (Uri, FileOrigin?) -> Unit = { _, _ -> },
+    onDeleteAllFiles: (FileOrigin?) -> Unit = {},
     onTogglePinFile: (String) -> Unit = {},
     onToggleArchiveFile: (String) -> Unit = {},
     onDeleteFile: (String) -> Unit,
@@ -128,6 +133,7 @@ fun FilesScreen(
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingExportItem by remember { mutableStateOf<SharedFileItem?>(null) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
 
     val safDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -146,6 +152,21 @@ fun FilesScreen(
             pendingExportItem = null
             if (uri != null && target != null) {
                 onExportFile(target, uri)
+            }
+        },
+    )
+
+    val bulkOriginFilter = when (filter) {
+        FilesFilter.HOST -> FileOrigin.HOST_SHARED
+        FilesFilter.RECEIVED -> FileOrigin.CLIENT_UPLOADED
+        else -> null
+    }
+
+    val saveAllTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { uri ->
+            if (uri != null) {
+                onExportAllFiles(uri, bulkOriginFilter)
             }
         },
     )
@@ -183,6 +204,42 @@ fun FilesScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back),
+                        )
+                    }
+                },
+                actions = {
+                    val scopeFiles = remember(files, bulkOriginFilter) {
+                        files.filter { item ->
+                            !item.isArchived && (bulkOriginFilter == null || item.origin == bulkOriginFilter)
+                        }
+                    }
+                    val hasExportable = scopeFiles.isNotEmpty()
+                    val hasDeletable = scopeFiles.any { !it.isPinned }
+
+                    IconButton(
+                        onClick = { saveAllTreeLauncher.launch(null) },
+                        enabled = hasExportable,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("files_download_all_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadForOffline,
+                            contentDescription = "Download all files",
+                            tint = if (hasExportable) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                        )
+                    }
+                    IconButton(
+                        onClick = { showDeleteAllConfirm = true },
+                        enabled = hasDeletable,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("files_delete_all_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Delete all unpinned files",
+                            tint = if (hasDeletable) ErrorRed else SecondaryText.copy(alpha = 0.4f),
                         )
                     }
                 },
@@ -391,6 +448,36 @@ fun FilesScreen(
                 }
             }
         }
+    }
+
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            containerColor = MidnightSurface,
+            titleContentColor = PrimaryText,
+            textContentColor = SecondaryText,
+            title = { Text("Delete all files?") },
+            text = { Text("Unpinned and unarchived files will be deleted. Pinned and archived files will be kept.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllConfirm = false
+                        onDeleteAllFiles(bulkOriginFilter)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ErrorRed,
+                        contentColor = MidnightElevatedSurface,
+                    ),
+                ) {
+                    Text("Delete All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) {
+                    Text("Cancel", color = SecondaryText)
+                }
+            },
+        )
     }
 }
 

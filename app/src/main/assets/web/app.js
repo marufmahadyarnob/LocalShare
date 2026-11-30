@@ -54,6 +54,7 @@
     clearTransfersBtn: document.getElementById("clear-transfers-btn"),
     filesCount: document.getElementById("files-count"),
     downloadAllBtn: document.getElementById("download-all-btn"),
+    deleteAllBtn: document.getElementById("delete-all-btn"),
     selectionBar: document.getElementById("selection-bar"),
     selectAllBtn: document.getElementById("select-all-btn"),
     selectionCount: document.getElementById("selection-count"),
@@ -439,7 +440,9 @@
     els.selectionCount.textContent = `${count} selected`;
     const allFilteredSelected = filteredFiles.length > 0 && filteredFiles.every((f) => state.selectedFileIds.has(f.id));
     els.selectAllBtn.textContent = allFilteredSelected ? "Deselect all" : "Select all";
-    els.downloadAllBtn.classList.toggle("hidden", filteredFiles.length === 0);
+    const hasFiltered = filteredFiles.length > 0;
+    els.downloadAllBtn.classList.toggle("hidden", !hasFiltered);
+    els.deleteAllBtn.classList.toggle("hidden", !hasFiltered);
   }
 
   function renderFiles() {
@@ -678,19 +681,38 @@
       serverById.set(srv.id, srv);
     }
 
-    for (const local of state.localTransfers.values()) {
-      const srv = serverById.get(local.id);
-      if (local.trackFromServer && srv) {
-        local.status = srv.status;
-        local.bytesTransferred = srv.bytesTransferred || 0;
-        local.totalBytes = srv.totalBytes || local.totalBytes;
-        local.speedBytesPerSec = srv.speedBytesPerSec || 0;
-        local.errorMessage = srv.errorMessage;
+    const nowMs = Date.now();
+    for (const [localId, local] of state.localTransfers.entries()) {
+      const srv = serverById.get(localId);
+      if (local.trackFromServer) {
+        if (srv) {
+          local.hasSeenOnServer = true;
+          if (srv.status === "COMPLETED") {
+            state.localTransfers.delete(localId);
+            state.dismissedTransferIds.add(localId);
+            continue;
+          }
+          local.status = srv.status;
+          local.bytesTransferred = srv.bytesTransferred || 0;
+          local.totalBytes = srv.totalBytes || local.totalBytes;
+          local.speedBytesPerSec = srv.speedBytesPerSec || 0;
+          local.errorMessage = srv.errorMessage;
+        } else if (local.hasSeenOnServer || (nowMs - (local.createdAtMs || 0) > 8000)) {
+          state.localTransfers.delete(localId);
+          state.dismissedTransferIds.add(localId);
+          continue;
+        }
+      }
+      if (local.status === "COMPLETED") {
+        state.localTransfers.delete(localId);
+        state.dismissedTransferIds.add(localId);
+        continue;
       }
       merged.push(local);
-      seenIds.add(local.id);
+      seenIds.add(localId);
     }
     for (const srv of state.serverTransfers) {
+      if (srv.status === "COMPLETED") continue;
       if (!seenIds.has(srv.id) && !state.dismissedTransferIds.has(srv.id)) {
         merged.push({
           id: srv.id,
@@ -915,8 +937,8 @@
       }
 
       if (xhr.status >= 200 && xhr.status < 300) {
-        record.status = "COMPLETED";
-        record.bytesTransferred = file.size;
+        state.localTransfers.delete(record.id);
+        state.dismissedTransferIds.add(record.id);
         renderTransfers();
         showToast(`Uploaded ${file.name}`, "success");
         await fetchAllData();
@@ -965,6 +987,7 @@
         speedBytesPerSec: 0,
         errorMessage: null,
         trackFromServer: true,
+        createdAtMs: Date.now(),
         retryFn: () => startDownload(file, transferId),
       };
       state.localTransfers.set(transferId, record);
@@ -1008,6 +1031,7 @@
 
       if (!res.body || typeof res.body.getReader !== "function") {
         record.trackFromServer = true;
+        record.createdAtMs = Date.now();
         renderTransfers();
         triggerBrowserDownload(url, file.name);
         return;
@@ -1044,10 +1068,8 @@
       triggerBrowserDownload(blobUrl, file.name);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 
-      record.status = "COMPLETED";
-      record.bytesTransferred = received;
-      record.totalBytes = Math.max(record.totalBytes, received);
-      record.speedBytesPerSec = 0;
+      state.localTransfers.delete(record.id);
+      state.dismissedTransferIds.add(record.id);
       renderTransfers();
       showToast(`Downloaded ${file.name}`, "success");
     } catch (err) {
@@ -1088,6 +1110,7 @@
       speedBytesPerSec: 0,
       errorMessage: null,
       trackFromServer: true,
+      createdAtMs: Date.now(),
       retryFn: () => startArchiveDownload(fileList, label),
     };
     state.localTransfers.set(transferId, record);
@@ -1136,6 +1159,31 @@
       showToast(`Removed ${file.name}`);
     } catch (err) {
       showToast(err.message || "Unable to remove file", "error");
+    }
+  }
+
+  async function deleteAllFiles() {
+    if (!window.confirm("Delete all unpinned and unarchived files? Pinned and archived files will be kept.")) {
+      return;
+    }
+    try {
+      const res = await apiFetch("/api/files/delete-all", { method: "POST" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Delete failed");
+      }
+      const data = await res.json().catch(() => ({}));
+      const deleted = Number(data.deleted) || 0;
+      state.selectedFileIds.clear();
+      await fetchAllData();
+      showToast(
+        deleted > 0
+          ? `Deleted ${deleted} file${deleted === 1 ? "" : "s"} (pinned kept)`
+          : "No unpinned files to delete",
+        deleted > 0 ? "success" : "info"
+      );
+    } catch (err) {
+      showToast(err.message || "Unable to delete files", "error");
     }
   }
 
@@ -1419,6 +1467,8 @@
       const filtered = getFilteredFiles();
       startArchiveDownload(filtered, `LocalShare (${filtered.length} files).zip`);
     });
+
+    els.deleteAllBtn.addEventListener("click", deleteAllFiles);
 
     els.selectAllBtn.addEventListener("click", () => {
       const filtered = getFilteredFiles();

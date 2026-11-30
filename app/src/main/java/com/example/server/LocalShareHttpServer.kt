@@ -71,6 +71,9 @@ class LocalShareHttpServer(
         if (!SecurityValidator.isLocalNetworkIp(remoteIp)) {
             return jsonError(Response.Status.FORBIDDEN, "Access restricted to local network")
         }
+        if (sessionManager.isIpBlocked(remoteIp)) {
+            return jsonError(Response.Status.FORBIDDEN, "Device blocked by host")
+        }
 
         if (!rateLimiter.allow(remoteIp)) {
             return jsonError(Response.Status.TOO_MANY_REQUESTS, "Rate limit exceeded")
@@ -176,6 +179,12 @@ class LocalShareHttpServer(
 
             uri == "/api/files/upload" && method == Method.POST -> {
                 handleFileUpload(session, remoteIp, settings)
+            }
+
+            (uri == "/api/files/delete-all" && method == Method.POST) ||
+                (uri == "/api/files" && method == Method.DELETE) -> {
+                val deleted = fileManager.deleteAllUnpinnedUnarchived()
+                jsonOk(JSONObject().put("deleted", deleted))
             }
 
             uri == "/api/files/archive" && method == Method.GET -> {

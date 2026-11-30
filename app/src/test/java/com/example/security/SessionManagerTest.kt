@@ -122,4 +122,48 @@ class SessionManagerTest {
         assertNotEquals(tokenA, tokenB)
         assertEquals(2, manager.activeSessions.value.size)
     }
+
+    @Test
+    fun `custom session token, device rename, disconnect, and IP block work cleanly`() {
+        val manager = SessionManager()
+        val master = manager.rotateMasterToken(timeoutMinutes = 30, customToken = "  my custom pass 123 ")
+        assertEquals("mycustompass123", master)
+
+        val clientToken = manager.authenticateOrCreateSession(
+            presentedToken = "mycustompass123",
+            clientIp = "192.168.1.55",
+            userAgent = "Mozilla/5.0 (Windows NT 10.0) Chrome/124.0 Safari/537.36",
+            nowMs = 1_000_000L,
+        )
+        assertNotNull(clientToken)
+
+        manager.renameDevice("192.168.1.55", "Maruf Laptop")
+        val renamed = manager.activeSessions.value.first { it.clientIp == "192.168.1.55" }
+        assertEquals("Maruf Laptop", renamed.displayName)
+        assertTrue(renamed.isCustomNamed)
+
+        manager.blockIp("192.168.1.55")
+        assertTrue(manager.isIpBlocked("192.168.1.55"))
+        assertTrue(manager.activeSessions.value.isEmpty())
+        assertNull(
+            manager.authenticateOrCreateSession(
+                presentedToken = "mycustompass123",
+                clientIp = "192.168.1.55",
+                userAgent = null,
+                nowMs = 1_005_000L,
+            )
+        )
+
+        manager.unblockIp("192.168.1.55")
+        assertFalse(manager.isIpBlocked("192.168.1.55"))
+        val reconnected = manager.authenticateOrCreateSession(
+            presentedToken = "mycustompass123",
+            clientIp = "192.168.1.55",
+            userAgent = null,
+            nowMs = 1_006_000L,
+        )
+        assertNotNull(reconnected)
+        assertEquals(1, manager.disconnectDevice("192.168.1.55"))
+        assertTrue(manager.activeSessions.value.isEmpty())
+    }
 }

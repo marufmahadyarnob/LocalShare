@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -83,7 +84,6 @@ import com.example.domain.model.SharedFileItem
 import com.example.domain.model.SharedTextItem
 import com.example.domain.model.TransferRecord
 import com.example.domain.model.WifiConnectionStatus
-import com.example.ui.components.ConnectedDevicesCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.HomeRecentSection
 import com.example.ui.components.TransferProgressSection
@@ -118,6 +118,8 @@ fun HomeScreen(
     onClearFinishedTransfers: () -> Unit,
     onOpenFile: (SharedFileItem) -> Unit,
     onExportFile: (SharedFileItem, android.net.Uri) -> Unit,
+    onExportAllFiles: (android.net.Uri) -> Unit,
+    onDeleteAllFiles: () -> Unit,
     onTogglePinFile: (String) -> Unit,
     onToggleArchiveFile: (String) -> Unit,
     onDeleteFile: (String) -> Unit,
@@ -127,6 +129,7 @@ fun HomeScreen(
     onToggleArchiveText: (String) -> Unit,
     onDeleteText: (String) -> Unit,
     onTextCopied: () -> Unit,
+    onOpenDevices: () -> Unit,
     onOpenSendScreen: () -> Unit,
     onOpenReceiveScreen: () -> Unit,
     onOpenQrFullscreen: () -> Unit,
@@ -195,6 +198,39 @@ fun HomeScreen(
                     }
                 },
                 actions = {
+                    val hasDevices = sessions.isNotEmpty()
+                    Surface(
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button, onClick = onOpenDevices)
+                            .testTag("connected_devices_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (hasDevices) SuccessGreen.copy(alpha = 0.14f) else MidnightSurface,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (hasDevices) SuccessGreen.copy(alpha = 0.45f) else BorderSlate,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Devices,
+                                contentDescription = "Connected devices (${sessions.size})",
+                                tint = if (hasDevices) SuccessGreen else SecondaryText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${sessions.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (hasDevices) SuccessGreen else PrimaryText,
+                            )
+                        }
+                    }
+
                     if (serverState.isActiveOrPrepared) {
                         IconButton(
                             onClick = onRestartServer,
@@ -309,15 +345,6 @@ fun HomeScreen(
                     }
                 }
 
-                if (sessions.isNotEmpty()) {
-                    item {
-                        ConnectedDevicesCard(
-                            sessions = sessions,
-                            isHotspot = networkSnapshot.isHotspotOrPrivate,
-                        )
-                    }
-                }
-
                 item {
                     HomeRecentSection(
                         files = files,
@@ -325,6 +352,8 @@ fun HomeScreen(
                         pendingUploads = pendingUploads,
                         onOpenFile = onOpenFile,
                         onExportFile = onExportFile,
+                        onExportAllFiles = onExportAllFiles,
+                        onDeleteAllFiles = onDeleteAllFiles,
                         onTogglePinFile = onTogglePinFile,
                         onToggleArchiveFile = onToggleArchiveFile,
                         onDeleteFile = onDeleteFile,

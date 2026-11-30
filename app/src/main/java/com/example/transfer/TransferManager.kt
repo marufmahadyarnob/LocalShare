@@ -114,17 +114,8 @@ class TransferManager {
     }
 
     fun completeTransfer(id: String, finalBytes: Long) {
-        val current = records[id] ?: return
-        val now = System.currentTimeMillis()
-        val elapsedMs = (now - current.startedAtMs).coerceAtLeast(1L)
-        val avgSpeed = (finalBytes * 1000L) / elapsedMs
-        records[id] = current.copy(
-            status = TransferStatus.COMPLETED,
-            bytesTransferred = finalBytes,
-            totalBytes = if (current.totalBytes > 0L) current.totalBytes else finalBytes,
-            speedBytesPerSec = avgSpeed,
-        )
         controls.remove(id)
+        records.remove(id)
         emitSorted()
     }
 

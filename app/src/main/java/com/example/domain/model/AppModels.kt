@@ -122,6 +122,8 @@ data class ClientSessionInfo(
     val sessionIdMasked: String,
     val clientIp: String,
     val deviceHint: String,
+    val displayName: String = deviceHint,
+    val isCustomNamed: Boolean = false,
     val connectedAtMs: Long,
     val lastSeenAtMs: Long,
     val expiresAtMs: Long,
@@ -134,6 +136,7 @@ data class AppSettings(
     val maxUploadMb: Int = 512,
     val requireUploadApproval: Boolean = false,
     val requireSessionToken: Boolean = false,
+    val customSessionToken: String = "",
     val sessionTimeoutMinutes: Int = 60,
     val keepScreenAwake: Boolean = false,
 ) {

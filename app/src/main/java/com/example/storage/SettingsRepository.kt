@@ -22,6 +22,7 @@ class SettingsRepository(private val context: Context) {
         val MAX_UPLOAD_MB = intPreferencesKey("max_upload_mb")
         val REQUIRE_UPLOAD_APPROVAL = booleanPreferencesKey("require_upload_approval")
         val REQUIRE_SESSION_TOKEN = booleanPreferencesKey("require_session_token")
+        val CUSTOM_SESSION_TOKEN = stringPreferencesKey("custom_session_token")
         val SESSION_TIMEOUT_MIN = intPreferencesKey("session_timeout_minutes")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
     }
@@ -34,6 +35,7 @@ class SettingsRepository(private val context: Context) {
             maxUploadMb = (prefs[Keys.MAX_UPLOAD_MB] ?: 512).coerceIn(10, 4096),
             requireUploadApproval = prefs[Keys.REQUIRE_UPLOAD_APPROVAL] ?: false,
             requireSessionToken = prefs[Keys.REQUIRE_SESSION_TOKEN] ?: false,
+            customSessionToken = prefs[Keys.CUSTOM_SESSION_TOKEN]?.trim().orEmpty(),
             sessionTimeoutMinutes = (prefs[Keys.SESSION_TIMEOUT_MIN] ?: 60).coerceIn(5, 720),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
         )
@@ -60,6 +62,11 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateRequireSessionToken(requireToken: Boolean) {
         context.dataStore.edit { it[Keys.REQUIRE_SESSION_TOKEN] = requireToken }
+    }
+
+    suspend fun updateCustomSessionToken(token: String) {
+        val clean = token.trim().filter { !it.isWhitespace() }.take(64)
+        context.dataStore.edit { it[Keys.CUSTOM_SESSION_TOKEN] = clean }
     }
 
     suspend fun updateSessionTimeoutMinutes(minutes: Int) {

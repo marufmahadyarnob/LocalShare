@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.example.domain.model.FileOrigin
@@ -393,6 +394,50 @@ class FileManager(private val context: Context) {
         emitSorted()
         return true
     }
+
+    fun deleteAllUnpinnedUnarchived(originFilter: FileOrigin? = null): Int {
+        val targets = itemsMap.values.filter { item ->
+            !item.isPinned &&
+                !item.isArchived &&
+                (originFilter == null || item.origin == originFilter)
+        }
+        var count = 0
+        for (item in targets) {
+            if (deleteFile(item.id)) count++
+        }
+        return count
+    }
+
+    suspend fun exportAllFilesToTree(treeUri: Uri, originFilter: FileOrigin? = null): Int =
+        withContext(Dispatchers.IO) {
+            val targets = _files.value.filter { item ->
+                !item.isArchived && (originFilter == null || item.origin == originFilter)
+            }
+            if (targets.isEmpty()) return@withContext 0
+
+            val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+                ?: return@withContext 0
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+
+            var exported = 0
+            for (item in targets) {
+                try {
+                    val mime = item.mimeType.ifBlank { "application/octet-stream" }
+                    val destUri = DocumentsContract.createDocument(
+                        context.contentResolver,
+                        parentDocUri,
+                        mime,
+                        item.displayName,
+                    ) ?: continue
+
+                    val ok = exportFileToUri(item, destUri)
+                    if (ok) exported++
+                } catch (_: Exception) {
+                    // Continue exporting remaining files
+                }
+            }
+            exported
+        }
 
     fun clearAllReceivedUploads(): Int {
         val toRemove = itemsMap.values.filter { it.origin == FileOrigin.CLIENT_UPLOADED }

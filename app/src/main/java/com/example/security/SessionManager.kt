@@ -31,16 +31,29 @@ class SessionManager {
     )
 
     private val sessions = ConcurrentHashMap<String, ActiveSession>()
+    private val customDeviceNames = ConcurrentHashMap<String, String>()
+    private val blockedIps = ConcurrentHashMap.newKeySet<String>()
 
     private val _activeSessions = MutableStateFlow<List<ClientSessionInfo>>(emptyList())
     val activeSessions: StateFlow<List<ClientSessionInfo>> = _activeSessions.asStateFlow()
 
+    private val _blockedIpsFlow = MutableStateFlow<List<String>>(emptyList())
+    val blockedIpsFlow: StateFlow<List<String>> = _blockedIpsFlow.asStateFlow()
+
+    private val _deviceNamesFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    val deviceNamesFlow: StateFlow<Map<String, String>> = _deviceNamesFlow.asStateFlow()
+
     @Synchronized
-    fun rotateMasterToken(timeoutMinutes: Int): String {
+    fun rotateMasterToken(timeoutMinutes: Int, customToken: String? = null): String {
         sessions.clear()
-        val bytes = ByteArray(24)
-        secureRandom.nextBytes(bytes)
-        val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val sanitizedCustom = customToken?.trim()?.filter { !it.isWhitespace() }?.take(64)
+        val token = if (!sanitizedCustom.isNullOrEmpty()) {
+            sanitizedCustom
+        } else {
+            val bytes = ByteArray(24)
+            secureRandom.nextBytes(bytes)
+            Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
         masterToken = token
         masterTokenCreatedAtMs = System.currentTimeMillis()
         sessionTimeoutMs = timeoutMinutes.coerceIn(5, 720).toLong() * 60L * 1000L
@@ -74,6 +87,7 @@ class SessionManager {
         userAgent: String?,
         nowMs: Long = System.currentTimeMillis(),
     ): String? {
+        if (isIpBlocked(clientIp)) return null
         if (presentedToken.isNullOrBlank()) return null
         purgeExpiredLocked(nowMs)
 
@@ -132,6 +146,7 @@ class SessionManager {
         userAgent: String? = null,
         nowMs: Long = System.currentTimeMillis(),
     ): String? {
+        if (isIpBlocked(clientIp)) return null
         if (token.isNullOrBlank()) return null
         purgeExpiredLocked(nowMs)
 
@@ -249,14 +264,62 @@ class SessionManager {
         return sessions.size != before
     }
 
+    @Synchronized
+    fun renameDevice(ip: String, name: String) {
+        val norm = normalizeIp(ip)
+        if (norm.isBlank()) return
+        val clean = name.trim().take(32)
+        if (clean.isEmpty()) {
+            customDeviceNames.remove(norm)
+        } else {
+            customDeviceNames[norm] = clean
+        }
+        _deviceNamesFlow.value = customDeviceNames.toMap()
+        emitSessions()
+    }
+
+    @Synchronized
+    fun disconnectDevice(ip: String): Int {
+        val norm = normalizeIp(ip)
+        val keys = sessions.entries.filter { ipsMatch(it.value.clientIp, norm) }.map { it.key }
+        keys.forEach { sessions.remove(it) }
+        if (keys.isNotEmpty()) emitSessions()
+        return keys.size
+    }
+
+    @Synchronized
+    fun blockIp(ip: String) {
+        val norm = normalizeIp(ip)
+        if (norm.isBlank()) return
+        blockedIps.add(norm)
+        _blockedIpsFlow.value = blockedIps.sorted()
+        disconnectDevice(norm)
+    }
+
+    @Synchronized
+    fun unblockIp(ip: String) {
+        val norm = normalizeIp(ip)
+        if (blockedIps.remove(norm)) {
+            _blockedIpsFlow.value = blockedIps.sorted()
+        }
+    }
+
+    fun isIpBlocked(ip: String?): Boolean {
+        if (ip.isNullOrBlank()) return false
+        return normalizeIp(ip) in blockedIps
+    }
+
     private fun emitSessions() {
         _activeSessions.value = sessions.values
             .sortedByDescending { it.lastSeenAtMs }
             .map {
+                val custom = customDeviceNames[it.clientIp]
                 ClientSessionInfo(
                     sessionIdMasked = "••${it.token.takeLast(6)}",
                     clientIp = it.clientIp,
                     deviceHint = it.deviceHint,
+                    displayName = custom ?: it.deviceHint,
+                    isCustomNamed = custom != null,
                     connectedAtMs = it.connectedAtMs,
                     lastSeenAtMs = it.lastSeenAtMs,
                     expiresAtMs = it.expiresAtMs,

@@ -35,8 +35,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Image
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -124,6 +127,8 @@ fun ReceiveScreen(
     transfers: List<TransferRecord>,
     onOpenFile: (SharedFileItem) -> Unit = {},
     onExportFile: (SharedFileItem, Uri) -> Unit,
+    onExportAllFiles: (Uri, FileOrigin?) -> Unit = { _, _ -> },
+    onDeleteAllFiles: (FileOrigin?) -> Unit = {},
     onTogglePinFile: (String) -> Unit,
     onToggleArchiveFile: (String) -> Unit,
     onDeleteFile: (String) -> Unit,
@@ -146,6 +151,7 @@ fun ReceiveScreen(
     var draftText by remember { mutableStateOf("") }
     var pendingExportFile by remember { mutableStateOf<SharedFileItem?>(null) }
     var pendingExportText by remember { mutableStateOf<SharedTextItem?>(null) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
 
     val clipboardManager = LocalClipboardManager.current
 
@@ -167,6 +173,17 @@ fun ReceiveScreen(
             pendingExportText = null
             if (uri != null && target != null) {
                 onExportText(target, uri)
+            }
+        },
+    )
+
+    val bulkOriginFilter = if (fileBucket == ReceiveBucket.ALL) null else FileOrigin.CLIENT_UPLOADED
+
+    val saveAllTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { uri ->
+            if (uri != null) {
+                onExportAllFiles(uri, bulkOriginFilter)
             }
         },
     )
@@ -228,6 +245,46 @@ fun ReceiveScreen(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back),
                         )
+                    }
+                },
+                actions = {
+                    if (activeSection == ReceiveSection.FILES) {
+                        val scopeFiles = remember(files, receivedFiles, fileBucket) {
+                            if (fileBucket == ReceiveBucket.ALL) {
+                                files.filter { !it.isArchived }
+                            } else {
+                                receivedFiles.filter { !it.isArchived }
+                            }
+                        }
+                        val hasExportable = scopeFiles.isNotEmpty()
+                        val hasDeletable = scopeFiles.any { !it.isPinned }
+
+                        IconButton(
+                            onClick = { saveAllTreeLauncher.launch(null) },
+                            enabled = hasExportable,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("receive_download_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DownloadForOffline,
+                                contentDescription = "Download all files",
+                                tint = if (hasExportable) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showDeleteAllConfirm = true },
+                            enabled = hasDeletable,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("receive_delete_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = "Delete all unpinned files",
+                                tint = if (hasDeletable) ErrorRed else SecondaryText.copy(alpha = 0.4f),
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -567,6 +624,36 @@ fun ReceiveScreen(
                 }
             }
         }
+    }
+
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            containerColor = MidnightSurface,
+            titleContentColor = PrimaryText,
+            textContentColor = SecondaryText,
+            title = { Text("Delete all files?") },
+            text = { Text("Unpinned and unarchived files will be deleted. Pinned and archived files will be kept.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllConfirm = false
+                        onDeleteAllFiles(bulkOriginFilter)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ErrorRed,
+                        contentColor = MidnightElevatedSurface,
+                    ),
+                ) {
+                    Text("Delete All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) {
+                    Text("Cancel", color = SecondaryText)
+                }
+            },
+        )
     }
 }
 

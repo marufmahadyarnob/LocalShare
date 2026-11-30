@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.LocalShareApplication
 import com.example.domain.model.AppSettings
 import com.example.domain.model.ClientSessionInfo
+import com.example.domain.model.FileOrigin
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.PendingUploadItem
 import com.example.domain.model.ServerState
@@ -47,6 +48,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val texts: StateFlow<List<SharedTextItem>> = textShareRepository.texts
     val transfers: StateFlow<List<TransferRecord>> = transferManager.transfers
     val sessions: StateFlow<List<ClientSessionInfo>> = sessionManager.activeSessions
+    val blockedIps: StateFlow<List<String>> = sessionManager.blockedIpsFlow
+    val deviceNames: StateFlow<Map<String, String>> = sessionManager.deviceNamesFlow
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
         scope = viewModelScope,
@@ -119,6 +122,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastEvents.tryEmit("Removed file")
             }
         }
+    }
+
+    fun exportAllFiles(treeUri: Uri, originFilter: FileOrigin? = null) {
+        viewModelScope.launch {
+            val saved = fileManager.exportAllFilesToTree(treeUri, originFilter)
+            _toastEvents.tryEmit(
+                if (saved > 0) "Saved $saved file${if (saved == 1) "" else "s"}"
+                else "No files saved"
+            )
+        }
+    }
+
+    fun deleteAllFiles(originFilter: FileOrigin? = null) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                fileManager.deleteAllUnpinnedUnarchived(originFilter)
+            }
+            _toastEvents.tryEmit(
+                if (deleted > 0) "Deleted $deleted file${if (deleted == 1) "" else "s"} (pinned & archived kept)"
+                else "No unpinned files to delete"
+            )
+        }
+    }
+
+    fun renameDevice(ip: String, name: String) {
+        sessionManager.renameDevice(ip, name)
+        _toastEvents.tryEmit(if (name.trim().isEmpty()) "Device name reset" else "Device renamed")
+    }
+
+    fun disconnectDevice(ip: String) {
+        val count = sessionManager.disconnectDevice(ip)
+        if (count > 0) {
+            _toastEvents.tryEmit("Disconnected $ip")
+        }
+    }
+
+    fun blockDeviceIp(ip: String) {
+        sessionManager.blockIp(ip)
+        _toastEvents.tryEmit("Blocked $ip")
+    }
+
+    fun unblockDeviceIp(ip: String) {
+        sessionManager.unblockIp(ip)
+        _toastEvents.tryEmit("Unblocked $ip")
     }
 
     fun togglePinFile(id: String) {
@@ -239,6 +286,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateRequireSessionToken(requireToken: Boolean) {
         viewModelScope.launch { settingsRepository.updateRequireSessionToken(requireToken) }
+    }
+
+    fun updateCustomSessionToken(token: String) {
+        viewModelScope.launch {
+            settingsRepository.updateCustomSessionToken(token)
+            val clean = token.trim().filter { !it.isWhitespace() }
+            _toastEvents.tryEmit(
+                if (clean.isEmpty()) "Using random session token" else "Custom session token saved"
+            )
+        }
     }
 
     fun updateSessionTimeout(minutes: Int) {

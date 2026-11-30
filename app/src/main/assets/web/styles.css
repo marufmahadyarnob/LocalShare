@@ -397,6 +397,9 @@ body {
 
 .icon-btn svg { width: 18px; height: 18px; }
 .icon-btn:hover { border-color: var(--accent-border); color: var(--accent); }
+.icon-btn.success { color: var(--success); }
+.icon-btn.success:hover { border-color: rgba(52, 211, 153, 0.45); color: var(--success); }
+.icon-btn.danger-subtle { color: var(--error); }
 .icon-btn.danger:hover { border-color: rgba(248, 113, 113, 0.45); color: var(--error); }
 
 .chip-row {
