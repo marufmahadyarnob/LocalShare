@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="shared_uploads"
+        path="shared_uploads/" />
+    <cache-path
+        name="upload_tmp"
+        path="upload_tmp/" />
+</paths>

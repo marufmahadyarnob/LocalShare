@@ -89,4 +89,37 @@ class SessionManagerTest {
         assertFalse(manager.validateSessionToken(firstToken, "192.168.1.1", nowMs = baseTime + 101))
         assertTrue(manager.validateSessionToken(overflowToken, "192.168.1.200", nowMs = baseTime + 101))
     }
+
+    @Test
+    fun `openOrResolveLocalSession creates and reuses per-device LAN session without master token`() {
+        val manager = SessionManager()
+        val now = 10_000_000L
+
+        val tokenA = manager.openOrResolveLocalSession(
+            existingToken = null,
+            clientIp = "192.168.0.105",
+            userAgent = "Android Chrome/124.0 Safari/537.36",
+            nowMs = now,
+        )
+        assertTrue(tokenA.isNotBlank())
+
+        // Same client without cookie still resolves same session for same IP + UA
+        val reused = manager.openOrResolveLocalSession(
+            existingToken = null,
+            clientIp = "::ffff:192.168.0.105",
+            userAgent = "Android Chrome/124.0 Safari/537.36",
+            nowMs = now + 1000L,
+        )
+        assertEquals(tokenA, reused)
+
+        // Different IP gets a separate isolated token
+        val tokenB = manager.openOrResolveLocalSession(
+            existingToken = tokenA,
+            clientIp = "192.168.0.109",
+            userAgent = "Android Chrome/124.0 Safari/537.36",
+            nowMs = now + 2000L,
+        )
+        assertNotEquals(tokenA, tokenB)
+        assertEquals(2, manager.activeSessions.value.size)
+    }
 }

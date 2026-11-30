@@ -133,6 +133,7 @@ data class AppSettings(
     val deviceName: String = defaultDeviceName(),
     val maxUploadMb: Int = 512,
     val requireUploadApproval: Boolean = false,
+    val requireSessionToken: Boolean = false,
     val sessionTimeoutMinutes: Int = 60,
     val keepScreenAwake: Boolean = false,
 ) {

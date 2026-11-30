@@ -78,11 +78,16 @@ class ServerManager(
         scope.launch {
             settingsRepository.settings.collect { newSettings ->
                 val portChanged = currentSettings.port != newSettings.port
+                val tokenModeChanged = currentSettings.requireSessionToken != newSettings.requireSessionToken
                 currentSettings = newSettings
                 sessionManager.updateTimeoutMinutes(newSettings.sessionTimeoutMinutes)
 
-                if (_serverState.value.status == ServerStatus.RUNNING && portChanged) {
-                    restartServer()
+                if (_serverState.value.status == ServerStatus.RUNNING) {
+                    when {
+                        portChanged -> restartServer()
+                        tokenModeChanged && newSettings.requireSessionToken -> restartServer()
+                        tokenModeChanged -> updateRunningEndpoint(_serverState.value.ipAddress)
+                    }
                 } else if (_serverState.value.status == ServerStatus.STOPPED) {
                     _serverState.value = _serverState.value.copy(
                         port = newSettings.port,
@@ -263,7 +268,7 @@ class ServerManager(
         val token = sessionManager.rotateMasterToken(currentSettings.sessionTimeoutMinutes)
         val ip = snapshot.ipv4Address!!
         val displayUrl = buildDisplayUrl(ip, boundPort)
-        val qrUrl = buildQrAccessUrl(ip, boundPort, token)
+        val publicUrl = buildPublicAccessUrl(ip, boundPort, token, currentSettings.requireSessionToken)
         val fallbackNote = if (boundPort != desiredPort) {
             "Port $desiredPort busy; using $boundPort"
         } else null
@@ -272,9 +277,9 @@ class ServerManager(
             status = ServerStatus.RUNNING,
             port = boundPort,
             ipAddress = ip,
-            accessUrl = qrUrl,
-            qrPayload = qrUrl,
-            sessionToken = token,
+            accessUrl = publicUrl,
+            qrPayload = publicUrl,
+            sessionToken = if (currentSettings.requireSessionToken) token else null,
             startedAtMs = System.currentTimeMillis(),
             portFallbackNotice = fallbackNote,
             errorMessage = null,
@@ -361,21 +366,31 @@ class ServerManager(
 
     private fun updateRunningEndpoint(newIp: String?) {
         val current = _serverState.value
+        if (newIp.isNullOrBlank()) return
         val token = current.sessionToken ?: sessionManager.currentMasterToken()
-        if (newIp.isNullOrBlank() || token.isNullOrBlank()) return
-        val qrUrl = buildQrAccessUrl(newIp, current.port, token)
+        if (currentSettings.requireSessionToken && token.isNullOrBlank()) return
+        val publicUrl = buildPublicAccessUrl(newIp, current.port, token.orEmpty(), currentSettings.requireSessionToken)
         _serverState.value = current.copy(
             ipAddress = newIp,
-            accessUrl = qrUrl,
-            qrPayload = qrUrl,
+            accessUrl = publicUrl,
+            qrPayload = publicUrl,
+            sessionToken = if (currentSettings.requireSessionToken) token else null,
         )
         startForegroundService(buildDisplayUrl(newIp, current.port))
     }
 
     private fun buildDisplayUrl(ip: String, port: Int): String = "http://$ip:$port/"
 
-    private fun buildQrAccessUrl(ip: String, port: Int, token: String): String =
+    private fun buildPublicAccessUrl(
+        ip: String,
+        port: Int,
+        token: String,
+        requireSessionToken: Boolean,
+    ): String = if (requireSessionToken && token.isNotBlank()) {
         "http://$ip:$port/?t=$token"
+    } else {
+        "http://$ip:$port/"
+    }
 
     private fun networkUnavailableMessage(snapshot: NetworkSnapshot): String {
         return when (snapshot.status) {

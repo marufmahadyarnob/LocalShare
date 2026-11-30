@@ -485,10 +485,23 @@
 
       const typeBox = document.createElement("div");
       typeBox.className = "file-type-icon";
+      typeBox.style.cursor = "pointer";
+      typeBox.title = "Open file";
       typeBox.appendChild(fileIconForItem(file));
+      typeBox.addEventListener("click", () => openPreview(file));
 
       const info = document.createElement("div");
       info.className = "file-info";
+      info.style.cursor = "pointer";
+      info.setAttribute("role", "button");
+      info.tabIndex = 0;
+      info.addEventListener("click", () => openPreview(file));
+      info.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openPreview(file);
+        }
+      });
 
       const nameEl = document.createElement("div");
       nameEl.className = "file-name";

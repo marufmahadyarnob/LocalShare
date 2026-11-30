@@ -74,6 +74,7 @@ fun SettingsScreen(
     onUpdateDeviceName: (String) -> Unit,
     onUpdateMaxUploadMb: (Int) -> Unit,
     onUpdateRequireUploadApproval: (Boolean) -> Unit,
+    onUpdateRequireSessionToken: (Boolean) -> Unit,
     onUpdateSessionTimeout: (Int) -> Unit,
     onUpdateKeepScreenAwake: (Boolean) -> Unit,
     onClearTemporaryFiles: () -> Unit,
@@ -258,6 +259,12 @@ fun SettingsScreen(
 
                 item {
                     SettingsCard(title = "Preferences") {
+                        ToggleRow(
+                            label = "Require session token",
+                            checked = settings.requireSessionToken,
+                            tag = "toggle_require_session_token",
+                            onCheckedChange = onUpdateRequireSessionToken,
+                        )
                         ToggleRow(
                             label = "Upload approval",
                             checked = settings.requireUploadApproval,

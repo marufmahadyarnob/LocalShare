@@ -115,24 +115,29 @@ class LocalShareHttpServer(
             return jsonOk(payload)
         }
 
+        val settings = settingsProvider()
+
         if (uri == "/api/auth/session" && method == Method.POST) {
             if (!authRateLimiter.allow(remoteIp)) {
                 return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many authentication attempts")
             }
-            return handleAuthSession(session, remoteIp)
+            return handleAuthSession(session, remoteIp, settings)
         }
 
         val token = extractSessionToken(session)
         val userAgent = session.headers["user-agent"]
-        val resolvedToken = sessionManager.validateAndResolveSessionToken(token, remoteIp, userAgent)
-            ?: return jsonError(Response.Status.UNAUTHORIZED, "Invalid or expired session")
-
-        val settings = settingsProvider()
+        val resolvedToken = if (settings.requireSessionToken) {
+            sessionManager.validateAndResolveSessionToken(token, remoteIp, userAgent)
+                ?: return jsonError(Response.Status.UNAUTHORIZED, "Invalid or expired session")
+        } else {
+            sessionManager.openOrResolveLocalSession(token, remoteIp, userAgent)
+        }
 
         return when {
             uri == "/api/session" && method == Method.GET -> {
                 val payload = JSONObject()
                     .put("authenticated", true)
+                    .put("requiresToken", settings.requireSessionToken)
                     .put("sessionToken", resolvedToken)
                     .put("expiresAtMs", sessionManager.getSessionExpiry(resolvedToken) ?: 0L)
                     .put("activeSessions", sessionManager.activeSessions.value.size)
@@ -261,15 +266,23 @@ class LocalShareHttpServer(
         }
     }
 
-    private fun handleAuthSession(session: IHTTPSession, remoteIp: String): Response {
-        val bodyStr = readSmallBody(session, maxBytes = 8 * 1024)
-            ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid request body")
-        val json = runCatching { JSONObject(bodyStr) }.getOrNull()
-            ?: return jsonError(Response.Status.BAD_REQUEST, "Malformed JSON")
-        val presented = json.optString("token", "").trim()
+    private fun handleAuthSession(
+        session: IHTTPSession,
+        remoteIp: String,
+        settings: AppSettings,
+    ): Response {
         val userAgent = session.headers["user-agent"]
-        val issued = sessionManager.authenticateOrCreateSession(presented, remoteIp, userAgent)
-            ?: return jsonError(Response.Status.UNAUTHORIZED, "Invalid session token")
+        val issued = if (!settings.requireSessionToken) {
+            sessionManager.openOrResolveLocalSession(extractSessionToken(session), remoteIp, userAgent)
+        } else {
+            val bodyStr = readSmallBody(session, maxBytes = 8 * 1024)
+                ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid request body")
+            val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                ?: return jsonError(Response.Status.BAD_REQUEST, "Malformed JSON")
+            val presented = json.optString("token", "").trim()
+            sessionManager.authenticateOrCreateSession(presented, remoteIp, userAgent)
+                ?: return jsonError(Response.Status.UNAUTHORIZED, "Invalid session token")
+        }
 
         val expiry = sessionManager.getSessionExpiry(issued) ?: 0L
         val payload = JSONObject()

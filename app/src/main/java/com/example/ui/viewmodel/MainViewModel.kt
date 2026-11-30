@@ -105,6 +105,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openFile(item: SharedFileItem) {
+        val opened = fileManager.openFile(item)
+        if (!opened) {
+            _toastEvents.tryEmit("Unable to open ${item.displayName}")
+        }
+    }
+
     fun deleteFile(id: String) {
         viewModelScope.launch {
             val removed = withContext(Dispatchers.IO) { fileManager.deleteFile(id) }
@@ -228,6 +235,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateRequireUploadApproval(requireApproval: Boolean) {
         viewModelScope.launch { settingsRepository.updateRequireUploadApproval(requireApproval) }
+    }
+
+    fun updateRequireSessionToken(requireToken: Boolean) {
+        viewModelScope.launch { settingsRepository.updateRequireSessionToken(requireToken) }
     }
 
     fun updateSessionTimeout(minutes: Int) {

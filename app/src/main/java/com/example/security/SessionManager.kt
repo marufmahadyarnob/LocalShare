@@ -165,6 +165,66 @@ class SessionManager {
         return validateAndResolveSessionToken(token, clientIp, userAgent, nowMs) != null
     }
 
+    /**
+     * Resolves an existing session for [clientIp] or automatically creates a scoped client session
+     * when session token authentication is disabled in Settings.
+     */
+    @Synchronized
+    fun openOrResolveLocalSession(
+        existingToken: String?,
+        clientIp: String,
+        userAgent: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String {
+        purgeExpiredLocked(nowMs)
+        val normalizedIp = normalizeIp(clientIp)
+        val deviceHint = summarizeUserAgent(userAgent)
+
+        if (!existingToken.isNullOrBlank()) {
+            val existing = sessions[existingToken]
+            if (existing != null && existing.expiresAtMs > nowMs && ipsMatch(existing.clientIp, normalizedIp)) {
+                existing.lastSeenAtMs = nowMs
+                existing.expiresAtMs = nowMs + sessionTimeoutMs
+                existing.requestCount += 1
+                emitSessions()
+                return existing.token
+            }
+        }
+
+        val reusable = sessions.values.firstOrNull {
+            it.expiresAtMs > nowMs && ipsMatch(it.clientIp, normalizedIp) && it.deviceHint == deviceHint
+        }
+        if (reusable != null) {
+            reusable.lastSeenAtMs = nowMs
+            reusable.expiresAtMs = nowMs + sessionTimeoutMs
+            reusable.requestCount += 1
+            emitSessions()
+            return reusable.token
+        }
+
+        if (sessions.size >= MAX_ACTIVE_SESSIONS) {
+            val oldest = sessions.values.minByOrNull { it.lastSeenAtMs }
+            if (oldest != null) {
+                sessions.remove(oldest.token)
+            }
+        }
+
+        val bytes = ByteArray(24)
+        secureRandom.nextBytes(bytes)
+        val sessionToken = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        sessions[sessionToken] = ActiveSession(
+            token = sessionToken,
+            clientIp = normalizedIp,
+            deviceHint = deviceHint,
+            connectedAtMs = nowMs,
+            lastSeenAtMs = nowMs,
+            expiresAtMs = nowMs + sessionTimeoutMs,
+            requestCount = 1L,
+        )
+        emitSessions()
+        return sessionToken
+    }
+
     @Synchronized
     fun getSessionExpiry(token: String?): Long? {
         if (token.isNullOrBlank()) return null

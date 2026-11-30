@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -111,6 +113,7 @@ fun FilesScreen(
     initialFilter: FilesFilter,
     screenTitle: String = "Send",
     onAddFiles: (List<Uri>) -> Unit,
+    onOpenFile: (SharedFileItem) -> Unit = {},
     onExportFile: (SharedFileItem, Uri) -> Unit,
     onTogglePinFile: (String) -> Unit = {},
     onToggleArchiveFile: (String) -> Unit = {},
@@ -375,6 +378,7 @@ fun FilesScreen(
                     items(filteredFiles, key = { it.id }) { item ->
                         FileRowCard(
                             item = item,
+                            onOpen = { onOpenFile(item) },
                             onSave = {
                                 pendingExportItem = item
                                 createDocumentLauncher.launch(item.displayName)
@@ -421,6 +425,7 @@ private fun FilterChipItem(
 @Composable
 private fun FileRowCard(
     item: SharedFileItem,
+    onOpen: () -> Unit,
     onSave: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
@@ -429,6 +434,7 @@ private fun FileRowCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
             .testTag("file_item_card"),
         shape = RoundedCornerShape(18.dp),
         color = MidnightSurface,

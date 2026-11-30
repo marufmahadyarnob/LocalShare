@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -97,6 +99,7 @@ fun HomeRecentSection(
     files: List<SharedFileItem>,
     texts: List<SharedTextItem>,
     pendingUploads: List<PendingUploadItem>,
+    onOpenFile: (SharedFileItem) -> Unit,
     onExportFile: (SharedFileItem, Uri) -> Unit,
     onTogglePinFile: (String) -> Unit,
     onToggleArchiveFile: (String) -> Unit,
@@ -227,6 +230,7 @@ fun HomeRecentSection(
                     is RecentEntry.FileEntry -> {
                         HomeRecentFileCard(
                             item = entry.item,
+                            onOpen = { onOpenFile(entry.item) },
                             onSave = {
                                 pendingExportItem = entry.item
                                 saveFileLauncher.launch(entry.item.displayName)
@@ -283,6 +287,7 @@ private fun RecentFilterChip(
 @Composable
 private fun HomeRecentFileCard(
     item: SharedFileItem,
+    onOpen: () -> Unit,
     onSave: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
@@ -294,6 +299,7 @@ private fun HomeRecentFileCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
             .testTag("home_recent_file_card"),
         shape = RoundedCornerShape(18.dp),
         color = MidnightSurface,

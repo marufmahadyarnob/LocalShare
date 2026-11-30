@@ -21,6 +21,7 @@ class SettingsRepository(private val context: Context) {
         val DEVICE_NAME = stringPreferencesKey("device_name")
         val MAX_UPLOAD_MB = intPreferencesKey("max_upload_mb")
         val REQUIRE_UPLOAD_APPROVAL = booleanPreferencesKey("require_upload_approval")
+        val REQUIRE_SESSION_TOKEN = booleanPreferencesKey("require_session_token")
         val SESSION_TIMEOUT_MIN = intPreferencesKey("session_timeout_minutes")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
     }
@@ -32,6 +33,7 @@ class SettingsRepository(private val context: Context) {
                 ?: AppSettings.defaultDeviceName(),
             maxUploadMb = (prefs[Keys.MAX_UPLOAD_MB] ?: 512).coerceIn(10, 4096),
             requireUploadApproval = prefs[Keys.REQUIRE_UPLOAD_APPROVAL] ?: false,
+            requireSessionToken = prefs[Keys.REQUIRE_SESSION_TOKEN] ?: false,
             sessionTimeoutMinutes = (prefs[Keys.SESSION_TIMEOUT_MIN] ?: 60).coerceIn(5, 720),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
         )
@@ -54,6 +56,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateRequireUploadApproval(requireApproval: Boolean) {
         context.dataStore.edit { it[Keys.REQUIRE_UPLOAD_APPROVAL] = requireApproval }
+    }
+
+    suspend fun updateRequireSessionToken(requireToken: Boolean) {
+        context.dataStore.edit { it[Keys.REQUIRE_SESSION_TOKEN] = requireToken }
     }
 
     suspend fun updateSessionTimeoutMinutes(minutes: Int) {

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +77,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,6 +122,7 @@ fun ReceiveScreen(
     texts: List<SharedTextItem>,
     pendingUploads: List<PendingUploadItem>,
     transfers: List<TransferRecord>,
+    onOpenFile: (SharedFileItem) -> Unit = {},
     onExportFile: (SharedFileItem, Uri) -> Unit,
     onTogglePinFile: (String) -> Unit,
     onToggleArchiveFile: (String) -> Unit,
@@ -421,6 +424,7 @@ fun ReceiveScreen(
                             items(filteredFiles, key = { it.id }) { item ->
                                 ReceiveFileCard(
                                     item = item,
+                                    onOpen = { onOpenFile(item) },
                                     onSave = {
                                         pendingExportFile = item
                                         saveFileLauncher.launch(item.displayName)
@@ -597,6 +601,7 @@ private fun BucketChip(
 @Composable
 private fun ReceiveFileCard(
     item: SharedFileItem,
+    onOpen: () -> Unit,
     onSave: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
@@ -605,6 +610,7 @@ private fun ReceiveFileCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
             .testTag("receive_file_card"),
         shape = RoundedCornerShape(18.dp),
         color = MidnightSurface,

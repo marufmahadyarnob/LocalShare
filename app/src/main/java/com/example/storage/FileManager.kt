@@ -1,9 +1,11 @@
 package com.example.storage
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import com.example.domain.model.FileOrigin
 import com.example.domain.model.PendingUploadItem
 import com.example.domain.model.SharedFileItem
@@ -322,6 +324,55 @@ class FileManager(private val context: Context) {
                 false
             }
         }
+
+    fun openFile(item: SharedFileItem): Boolean {
+        val uri: Uri = when (item.origin) {
+            FileOrigin.CLIENT_UPLOADED -> {
+                val path = item.localFilePath ?: return false
+                val file = File(path).canonicalFile
+                val base = uploadsDir.canonicalFile
+                if (!file.toPath().startsWith(base.toPath()) || !file.exists() || !file.isFile) {
+                    return false
+                }
+                runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }.getOrNull() ?: return false
+            }
+            FileOrigin.HOST_SHARED -> {
+                item.uriString?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return false
+            }
+        }
+
+        val mime = item.mimeType
+            .takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?: "*/*"
+
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(viewIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(
+                    Intent.createChooser(fallbackIntent, item.displayName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun deleteFile(id: String): Boolean {
         val item = itemsMap.remove(id) ?: return false
