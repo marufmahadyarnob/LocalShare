@@ -2,17 +2,23 @@ name: Release LocalShare APK
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release version tag (e.g. v1.0.0). Leave empty for a manual test pre-release."
+        description: "Optional version tag (e.g. v1.0.0). Leave empty to publish/update the rolling 'latest' release."
         required: false
         default: ""
 
 permissions:
   contents: write
+
+concurrency:
+  group: localshare-release
+  cancel-in-progress: false
 
 jobs:
   release-apk:
@@ -29,20 +35,24 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag_name }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ "$REF_TYPE" = "tag" ]; then
-            VERSION="$REF_NAME"
-            IS_PRERELEASE="false"
+            TAG_NAME="$REF_NAME"
+            RELEASE_TITLE="LocalShare ${REF_NAME}"
+            IS_ROLLING="false"
           elif [ -n "$INPUT_TAG" ]; then
-            VERSION="$INPUT_TAG"
-            IS_PRERELEASE="false"
+            TAG_NAME="$INPUT_TAG"
+            RELEASE_TITLE="LocalShare ${INPUT_TAG}"
+            IS_ROLLING="false"
           else
-            VERSION="v1.0.0-manual.${RUN_NUMBER}"
-            IS_PRERELEASE="true"
+            TAG_NAME="latest"
+            RELEASE_TITLE="LocalShare Latest"
+            IS_ROLLING="true"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "release_title=$RELEASE_TITLE" >> "$GITHUB_OUTPUT"
+          echo "is_rolling=$IS_ROLLING" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -94,10 +104,9 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Build APK (production-signed if secrets configured, otherwise debug fallback)
+      - name: Build LocalShare.apk
         id: build
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -119,11 +128,10 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
             run_gradle :app:assembleRelease --no-daemon --stacktrace
 
-            APK_NAME="LocalShare-${VERSION}.apk"
-            cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+            cp app/build/outputs/apk/release/app-release.apk dist/LocalShare.apk
             echo "signing_mode=production" >> "$GITHUB_OUTPUT"
           else
-            echo "Production signing secrets not configured. Falling back to Debug/Test APK..."
+            echo "Production signing secrets not configured. Building Debug APK as LocalShare.apk..."
             if [ ! -f debug.keystore ]; then
               if [ -f debug.keystore.base64 ]; then
                 base64 -d debug.keystore.base64 > debug.keystore
@@ -142,13 +150,11 @@ jobs:
 
             run_gradle :app:assembleDebug --no-daemon --stacktrace
 
-            APK_NAME="LocalShare-${VERSION}-debug.apk"
-            cp app/build/outputs/apk/debug/app-debug.apk "dist/${APK_NAME}"
+            cp app/build/outputs/apk/debug/app-debug.apk dist/LocalShare.apk
             echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
           fi
 
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
-          ls -lh "dist/${APK_NAME}"
+          ls -lh dist/LocalShare.apk
 
       - name: Clean up temporary release keystore
         if: always()
@@ -157,21 +163,28 @@ jobs:
 
       - name: Generate release notes
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
-          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          IS_ROLLING: ${{ steps.meta.outputs.is_rolling }}
           SIGNING_MODE: ${{ steps.build.outputs.signing_mode }}
+          SHORT_SHA: ${{ github.sha }}
         run: |
           {
-            echo "## LocalShare ${VERSION}"
+            if [ "$IS_ROLLING" = "true" ]; then
+              echo "## LocalShare (Latest Main Build)"
+              echo ""
+              echo "Commit: \`${SHORT_SHA}\`"
+            else
+              echo "## LocalShare ${TAG_NAME}"
+            fi
             echo ""
             if [ "$SIGNING_MODE" = "production" ]; then
               echo "**Build Type:** Production Release APK (signed with release keystore)"
             else
-              echo "**Build Type:** Test / Debug APK (signed with debug key — production signing secrets are not configured)"
+              echo "**Build Type:** Debug / Test APK (signed with debug key — production signing secrets are not configured)"
             fi
             echo ""
             echo "### Download & Install"
-            echo "1. Under **Assets** below, download \`${APK_NAME}\`."
+            echo "1. Under **Assets** below, download \`LocalShare.apk\`."
             echo "2. Open the downloaded \`.apk\` file on your Android device (Android 8.0+ / API 26+)."
             echo "3. Allow installation from your browser or file manager if prompted."
           } > release-notes.md
@@ -179,16 +192,36 @@ jobs:
       - name: Upload Release APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LocalShare-Release-${{ steps.meta.outputs.version }}
-          path: dist/*.apk
+          name: LocalShare-Release-${{ steps.meta.outputs.tag_name }}
+          path: dist/LocalShare.apk
           retention-days: 30
           if-no-files-found: error
 
-      - name: Create GitHub Release and upload APK
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.version }}
-          name: LocalShare ${{ steps.meta.outputs.version }}
-          body_path: release-notes.md
-          prerelease: ${{ steps.meta.outputs.is_prerelease }}
-          files: dist/*.apk
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          RELEASE_TITLE: ${{ steps.meta.outputs.release_title }}
+          IS_ROLLING: ${{ steps.meta.outputs.is_rolling }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            if [ "$IS_ROLLING" = "true" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -f "$TAG_NAME" "$COMMIT_SHA"
+              git push -f origin "refs/tags/$TAG_NAME"
+            fi
+
+            gh release upload "$TAG_NAME" dist/LocalShare.apk --clobber
+            gh release edit "$TAG_NAME" \
+              --title "$RELEASE_TITLE" \
+              --notes-file release-notes.md \
+              --latest
+          else
+            gh release create "$TAG_NAME" dist/LocalShare.apk \
+              --target "$COMMIT_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes-file release-notes.md \
+              --latest
+          fi
