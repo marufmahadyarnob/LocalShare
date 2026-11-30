@@ -1,0 +1,66 @@
+package com.example.storage
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.model.AppSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "localshare_settings")
+
+class SettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val PORT = intPreferencesKey("server_port")
+        val DEVICE_NAME = stringPreferencesKey("device_name")
+        val MAX_UPLOAD_MB = intPreferencesKey("max_upload_mb")
+        val REQUIRE_UPLOAD_APPROVAL = booleanPreferencesKey("require_upload_approval")
+        val SESSION_TIMEOUT_MIN = intPreferencesKey("session_timeout_minutes")
+        val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
+    }
+
+    val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        AppSettings(
+            port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
+            deviceName = prefs[Keys.DEVICE_NAME]?.takeIf { it.isNotBlank() }
+                ?: AppSettings.defaultDeviceName(),
+            maxUploadMb = (prefs[Keys.MAX_UPLOAD_MB] ?: 512).coerceIn(10, 4096),
+            requireUploadApproval = prefs[Keys.REQUIRE_UPLOAD_APPROVAL] ?: false,
+            sessionTimeoutMinutes = (prefs[Keys.SESSION_TIMEOUT_MIN] ?: 60).coerceIn(5, 720),
+            keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
+        )
+    }
+
+    suspend fun updatePort(port: Int) {
+        context.dataStore.edit { it[Keys.PORT] = port.coerceIn(1024, 65535) }
+    }
+
+    suspend fun updateDeviceName(name: String) {
+        val clean = name.trim().take(32)
+        if (clean.isNotEmpty()) {
+            context.dataStore.edit { it[Keys.DEVICE_NAME] = clean }
+        }
+    }
+
+    suspend fun updateMaxUploadMb(maxMb: Int) {
+        context.dataStore.edit { it[Keys.MAX_UPLOAD_MB] = maxMb.coerceIn(10, 4096) }
+    }
+
+    suspend fun updateRequireUploadApproval(requireApproval: Boolean) {
+        context.dataStore.edit { it[Keys.REQUIRE_UPLOAD_APPROVAL] = requireApproval }
+    }
+
+    suspend fun updateSessionTimeoutMinutes(minutes: Int) {
+        context.dataStore.edit { it[Keys.SESSION_TIMEOUT_MIN] = minutes.coerceIn(5, 720) }
+    }
+
+    suspend fun updateKeepScreenAwake(keepAwake: Boolean) {
+        context.dataStore.edit { it[Keys.KEEP_SCREEN_AWAKE] = keepAwake }
+    }
+}

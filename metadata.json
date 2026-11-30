@@ -1,0 +1,6 @@
+{
+  "name": "LocalShare",
+  "description": "Offline local Wi-Fi file and text sharing utility with an embedded HTTP server and responsive web interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

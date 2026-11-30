@@ -1,0 +1,1053 @@
+package com.example.server
+
+import android.content.Context
+import com.example.domain.model.AppSettings
+import com.example.domain.model.SharedFileItem
+import com.example.domain.model.SharedTextItem
+import com.example.domain.model.TextSender
+import com.example.domain.model.TransferDirection
+import com.example.domain.model.TransferStatus
+import com.example.security.SecurityValidator
+import com.example.security.SessionManager
+import com.example.security.SlidingWindowRateLimiter
+import com.example.storage.FileManager
+import com.example.storage.TextShareRepository
+import com.example.transfer.TransferManager
+import fi.iki.elonen.NanoHTTPD
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Collections
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class LocalShareHttpServer(
+    private val context: Context,
+    port: Int,
+    private val sessionManager: SessionManager,
+    private val fileManager: FileManager,
+    private val textShareRepository: TextShareRepository,
+    private val transferManager: TransferManager,
+    private val settingsProvider: () -> AppSettings,
+) : NanoHTTPD(null, port) {
+
+    private val startedAtMs = System.currentTimeMillis()
+    private val rateLimiter = SlidingWindowRateLimiter(maxRequestsPerWindow = 180, windowMillis = 10_000L)
+    private val authRateLimiter = SlidingWindowRateLimiter(maxRequestsPerWindow = 15, windowMillis = 60_000L)
+    private val transferSemaphore = Semaphore(4, true)
+    private val executor: ExecutorService = Executors.newFixedThreadPool(16)
+
+    init {
+        setAsyncRunner(BoundedAsyncRunner(executor))
+        setTempFileManagerFactory { LocalTempFileManager(fileManager.tempDir) }
+    }
+
+    override fun stop() {
+        transferManager.cancelAllActive()
+        rateLimiter.clear()
+        authRateLimiter.clear()
+        super.stop()
+        executor.shutdownNow()
+        fileManager.cleanupOrphanedTempFiles()
+    }
+
+    override fun serve(session: IHTTPSession): Response {
+        val remoteIp = session.remoteIpAddress ?: "unknown"
+        if (!SecurityValidator.isLocalNetworkIp(remoteIp)) {
+            return jsonError(Response.Status.FORBIDDEN, "Access restricted to local network")
+        }
+
+        if (!rateLimiter.allow(remoteIp)) {
+            return jsonError(Response.Status.TOO_MANY_REQUESTS, "Rate limit exceeded")
+        }
+
+        val uri = session.uri ?: "/"
+        val method = session.method
+        if (method != Method.GET && method != Method.POST && method != Method.DELETE) {
+            return jsonError(Response.Status.METHOD_NOT_ALLOWED, "Method not allowed")
+        }
+
+        if (method == Method.GET && !uri.startsWith("/api/")) {
+            return serveWebAsset(uri)
+        }
+
+        if (!isAllowedRequestOrigin(session)) {
+            return jsonError(Response.Status.FORBIDDEN, "Cross-origin API request rejected")
+        }
+
+        return try {
+            routeApi(session, uri, method, remoteIp)
+        } catch (e: SecurityException) {
+            jsonError(Response.Status.FORBIDDEN, e.message ?: "Forbidden")
+        } catch (e: IllegalArgumentException) {
+            jsonError(Response.Status.BAD_REQUEST, e.message ?: "Bad request")
+        } catch (_: Exception) {
+            jsonError(Response.Status.INTERNAL_ERROR, "Server error")
+        }
+    }
+
+    private fun routeApi(
+        session: IHTTPSession,
+        uri: String,
+        method: Method,
+        remoteIp: String,
+    ): Response {
+        if (uri == "/api/health" && method == Method.GET) {
+            val payload = JSONObject()
+                .put("ok", true)
+                .put("app", "LocalShare")
+                .put("port", listeningPort)
+            return jsonOk(payload)
+        }
+
+        if (uri == "/api/auth/session" && method == Method.POST) {
+            if (!authRateLimiter.allow(remoteIp)) {
+                return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many authentication attempts")
+            }
+            return handleAuthSession(session, remoteIp)
+        }
+
+        val token = extractSessionToken(session)
+        val userAgent = session.headers["user-agent"]
+        val resolvedToken = sessionManager.validateAndResolveSessionToken(token, remoteIp, userAgent)
+            ?: return jsonError(Response.Status.UNAUTHORIZED, "Invalid or expired session")
+
+        val settings = settingsProvider()
+
+        return when {
+            uri == "/api/session" && method == Method.GET -> {
+                val payload = JSONObject()
+                    .put("authenticated", true)
+                    .put("sessionToken", resolvedToken)
+                    .put("expiresAtMs", sessionManager.getSessionExpiry(resolvedToken) ?: 0L)
+                    .put("activeSessions", sessionManager.activeSessions.value.size)
+                val resp = jsonOk(payload)
+                if (resolvedToken != token) {
+                    resp.addHeader("Set-Cookie", "ls_session=$resolvedToken; Path=/; HttpOnly; SameSite=Strict")
+                }
+                resp
+            }
+
+            uri == "/api/status" && method == Method.GET -> {
+                val activeTransfers = transferManager.transfers.value.count {
+                    it.status == TransferStatus.IN_PROGRESS
+                }
+                val payload = JSONObject()
+                    .put("running", isAlive)
+                    .put("deviceName", settings.deviceName)
+                    .put("port", listeningPort)
+                    .put("maxUploadBytes", settings.maxUploadBytes)
+                    .put("maxUploadMb", settings.maxUploadMb)
+                    .put("requireUploadApproval", settings.requireUploadApproval)
+                    .put("pendingApprovals", fileManager.pendingUploads.value.size)
+                    .put("activeTransfers", activeTransfers)
+                    .put("activeSessions", sessionManager.activeSessions.value.size)
+                    .put("uptimeMs", System.currentTimeMillis() - startedAtMs)
+                jsonOk(payload)
+            }
+
+            uri == "/api/files" && method == Method.GET -> {
+                val query = session.parameters["q"]?.firstOrNull()
+                val files = fileManager.listFiles(query)
+                val arr = JSONArray()
+                files.forEach { arr.put(fileToJson(it)) }
+                jsonOk(JSONObject().put("files", arr))
+            }
+
+            uri == "/api/files/upload" && method == Method.POST -> {
+                handleFileUpload(session, remoteIp, settings)
+            }
+
+            uri == "/api/files/archive" && method == Method.GET -> {
+                handleArchiveDownload(session, remoteIp)
+            }
+
+            uri.startsWith("/api/files/") && uri.endsWith("/download") && method == Method.GET -> {
+                val id = uri.removePrefix("/api/files/").removeSuffix("/download").trim('/')
+                handleFileDownloadOrPreview(session, id, remoteIp, inline = false)
+            }
+
+            uri.startsWith("/api/files/") && uri.endsWith("/preview") && method == Method.GET -> {
+                val id = uri.removePrefix("/api/files/").removeSuffix("/preview").trim('/')
+                handleFileDownloadOrPreview(session, id, remoteIp, inline = true)
+            }
+
+            uri.startsWith("/api/files/") && method == Method.DELETE -> {
+                val id = uri.removePrefix("/api/files/").trim('/')
+                val deleted = fileManager.deleteFile(id)
+                if (deleted) {
+                    jsonOk(JSONObject().put("deleted", true).put("id", id))
+                } else {
+                    jsonError(Response.Status.NOT_FOUND, "File not found")
+                }
+            }
+
+            uri == "/api/text" && method == Method.GET -> {
+                val arr = JSONArray()
+                textShareRepository.texts.value
+                    .filter { !it.isArchived }
+                    .forEach { arr.put(textToJson(it)) }
+                jsonOk(JSONObject().put("items", arr))
+            }
+
+            uri == "/api/text" && method == Method.POST -> {
+                handlePostText(session, remoteIp)
+            }
+
+            uri.startsWith("/api/text/") && uri.endsWith("/download") && method == Method.GET -> {
+                val id = uri.removePrefix("/api/text/").removeSuffix("/download").trim('/')
+                val item = textShareRepository.getTextById(id)
+                    ?: return jsonError(Response.Status.NOT_FOUND, "Text item not found")
+                val bytes = item.content.toByteArray(Charsets.UTF_8)
+                val response = newFixedLengthResponse(
+                    Response.Status.OK,
+                    "text/plain; charset=utf-8",
+                    bytes.inputStream(),
+                    bytes.size.toLong(),
+                )
+                response.addHeader("Content-Disposition", buildContentDisposition("attachment", "localshare-text.txt"))
+                applySecurityHeaders(response)
+                response
+            }
+
+            uri.startsWith("/api/text/") && method == Method.DELETE -> {
+                val id = uri.removePrefix("/api/text/").trim('/')
+                val removed = textShareRepository.deleteText(id)
+                if (removed) jsonOk(JSONObject().put("deleted", true))
+                else jsonError(Response.Status.NOT_FOUND, "Text item not found")
+            }
+
+            uri == "/api/transfers" && method == Method.GET -> {
+                val arr = JSONArray()
+                transferManager.transfers.value.forEach { t ->
+                    arr.put(
+                        JSONObject()
+                            .put("id", t.id)
+                            .put("fileName", t.fileName)
+                            .put("direction", t.direction.name)
+                            .put("status", t.status.name)
+                            .put("bytesTransferred", t.bytesTransferred)
+                            .put("totalBytes", t.totalBytes)
+                            .put("speedBytesPerSec", t.speedBytesPerSec)
+                            .put("startedAtMs", t.startedAtMs)
+                            .put("errorMessage", t.errorMessage ?: JSONObject.NULL)
+                    )
+                }
+                jsonOk(JSONObject().put("transfers", arr))
+            }
+
+            uri.startsWith("/api/transfers/") && uri.endsWith("/cancel") && method == Method.POST -> {
+                val id = uri.removePrefix("/api/transfers/").removeSuffix("/cancel").trim('/')
+                val cancelled = transferManager.cancelTransfer(id)
+                jsonOk(JSONObject().put("cancelled", cancelled).put("id", id))
+            }
+
+            else -> jsonError(Response.Status.NOT_FOUND, "Endpoint not found")
+        }
+    }
+
+    private fun handleAuthSession(session: IHTTPSession, remoteIp: String): Response {
+        val bodyStr = readSmallBody(session, maxBytes = 8 * 1024)
+            ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid request body")
+        val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+            ?: return jsonError(Response.Status.BAD_REQUEST, "Malformed JSON")
+        val presented = json.optString("token", "").trim()
+        val userAgent = session.headers["user-agent"]
+        val issued = sessionManager.authenticateOrCreateSession(presented, remoteIp, userAgent)
+            ?: return jsonError(Response.Status.UNAUTHORIZED, "Invalid session token")
+
+        val expiry = sessionManager.getSessionExpiry(issued) ?: 0L
+        val payload = JSONObject()
+            .put("sessionToken", issued)
+            .put("expiresAtMs", expiry)
+        val resp = jsonOk(payload)
+        resp.addHeader("Set-Cookie", "ls_session=$issued; Path=/; HttpOnly; SameSite=Strict")
+        return resp
+    }
+
+    private fun handlePostText(session: IHTTPSession, remoteIp: String): Response {
+        val contentLength = session.headers["content-length"]?.toIntOrNull()
+        if (contentLength != null && contentLength <= 0) {
+            return jsonError(Response.Status.BAD_REQUEST, "Text cannot be empty")
+        }
+        if (contentLength != null && contentLength > 512 * 1024) {
+            return jsonError(Response.Status.PAYLOAD_TOO_LARGE, "Text payload exceeds 512 KB limit")
+        }
+
+        val bodyStr = readSmallBody(session, maxBytes = 512 * 1024)
+            ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid or oversized text request")
+        val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+            ?: return jsonError(Response.Status.BAD_REQUEST, "Malformed JSON")
+        if (!json.has("content") || json.isNull("content")) {
+            return jsonError(Response.Status.BAD_REQUEST, "Text content is required")
+        }
+        val content = json.opt("content") as? String
+            ?: return jsonError(Response.Status.BAD_REQUEST, "Text content must be a string")
+
+        if (content.isBlank()) {
+            return jsonError(Response.Status.BAD_REQUEST, "Text cannot be empty")
+        }
+        if (content.length > TextShareRepository.MAX_TEXT_LENGTH) {
+            return jsonError(
+                Response.Status.PAYLOAD_TOO_LARGE,
+                "Text exceeds ${TextShareRepository.MAX_TEXT_LENGTH} character limit",
+            )
+        }
+
+        val item = textShareRepository.addText(
+            rawContent = content,
+            sender = TextSender.CLIENT,
+            senderLabel = "Web ($remoteIp)",
+        ) ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid text payload")
+
+        return jsonOk(JSONObject().put("item", textToJson(item)), Response.Status.CREATED)
+    }
+
+    private fun handleFileUpload(
+        session: IHTTPSession,
+        remoteIp: String,
+        settings: AppSettings,
+    ): Response {
+        val contentType = session.headers["content-type"].orEmpty().lowercase()
+        val contentLength = session.headers["content-length"]?.toLongOrNull() ?: -1L
+        val maxBytes = settings.maxUploadBytes
+
+        if (contentLength > maxBytes) {
+            return jsonError(
+                Response.Status.PAYLOAD_TOO_LARGE,
+                "File exceeds ${settings.maxUploadMb} MB upload limit",
+            )
+        }
+
+        if (contentLength > 0L && !fileManager.hasStorageHeadroom(contentLength)) {
+            return jsonError(InsufficientStorageStatus, "Device storage limit reached")
+        }
+
+        if (!transferSemaphore.tryAcquire(2, TimeUnit.SECONDS)) {
+            return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many concurrent transfers")
+        }
+
+        return try {
+            if (contentType.startsWith("multipart/form-data")) {
+                handleMultipartUpload(session, remoteIp, settings)
+            } else {
+                handleStreamingUpload(session, remoteIp, contentLength, settings)
+            }
+        } finally {
+            transferSemaphore.release()
+        }
+    }
+
+    private fun handleStreamingUpload(
+        session: IHTTPSession,
+        remoteIp: String,
+        contentLength: Long,
+        settings: AppSettings,
+    ): Response {
+        val maxBytes = settings.maxUploadBytes
+        val encodedName = session.headers["x-file-name"] ?: session.parameters["filename"]?.firstOrNull()
+        val rawName = runCatching {
+            if (encodedName != null) URLDecoder.decode(encodedName, "UTF-8") else null
+        }.getOrElse { encodedName }
+        val safeName = SecurityValidator.sanitizeFilename(rawName)
+        val requestedTransferId = session.headers["x-transfer-id"]
+        val control = transferManager.startTransfer(
+            fileName = safeName,
+            direction = TransferDirection.UPLOAD,
+            totalBytes = if (contentLength > 0L) contentLength else 0L,
+            clientIp = remoteIp,
+            requestedId = requestedTransferId,
+        )
+
+        val tempFile = fileManager.createTempUploadFile()
+        var totalRead = 0L
+
+        return try {
+            val input = session.inputStream
+            control.activeStream = input
+            val buffer = ByteArray(64 * 1024)
+            tempFile.outputStream().use { output ->
+                while (true) {
+                    if (control.cancelled.get()) {
+                        throw InterruptedUploadException("Transfer cancelled")
+                    }
+                    val remaining = if (contentLength >= 0L) {
+                        (contentLength - totalRead).coerceAtMost(buffer.size.toLong()).toInt()
+                    } else {
+                        buffer.size
+                    }
+                    if (remaining <= 0) break
+
+                    val read = input.read(buffer, 0, remaining)
+                    if (read <= 0) break
+
+                    totalRead += read
+                    if (totalRead > maxBytes) {
+                        throw UploadLimitException("File exceeds ${settings.maxUploadMb} MB limit")
+                    }
+                    output.write(buffer, 0, read)
+                    if (totalRead == read.toLong() || totalRead % (512L * 1024L) < read) {
+                        if (!fileManager.hasStorageHeadroom(0L)) {
+                            throw StorageFullException("Device storage limit reached")
+                        }
+                    }
+                    transferManager.updateProgress(control.id, totalRead, if (contentLength > 0L) contentLength else totalRead)
+                }
+                output.flush()
+            }
+
+            if (control.cancelled.get()) {
+                tempFile.delete()
+                transferManager.cancelTransfer(control.id)
+                return jsonError(Response.Status.BAD_REQUEST, "Upload cancelled")
+            }
+
+            if (contentLength > 0L && totalRead < contentLength) {
+                tempFile.delete()
+                transferManager.failTransfer(control.id, "Upload interrupted")
+                return jsonError(Response.Status.BAD_REQUEST, "Upload interrupted before completion")
+            }
+
+            if (!fileManager.hasStorageHeadroom(0L)) {
+                tempFile.delete()
+                transferManager.failTransfer(control.id, "Device storage limit reached")
+                return jsonError(InsufficientStorageStatus, "Device storage limit reached")
+            }
+
+            if (settings.requireUploadApproval) {
+                val pending = fileManager.stagePendingUpload(tempFile, safeName, remoteIp)
+                transferManager.completeTransfer(control.id, pending.sizeBytes)
+                jsonOk(
+                    JSONObject()
+                        .put("pendingApproval", true)
+                        .put("pendingId", pending.id)
+                        .put("name", pending.displayName)
+                        .put("transferId", control.id),
+                    Response.Status.ACCEPTED,
+                )
+            } else {
+                val saved = fileManager.commitUploadedFile(tempFile, safeName)
+                transferManager.completeTransfer(control.id, saved.sizeBytes)
+                jsonOk(
+                    JSONObject()
+                        .put("pendingApproval", false)
+                        .put("file", fileToJson(saved))
+                        .put("transferId", control.id),
+                    Response.Status.CREATED,
+                )
+            }
+        } catch (e: InterruptedUploadException) {
+            tempFile.delete()
+            transferManager.cancelTransfer(control.id)
+            jsonError(Response.Status.BAD_REQUEST, e.message ?: "Cancelled")
+        } catch (e: UploadLimitException) {
+            tempFile.delete()
+            transferManager.failTransfer(control.id, e.message ?: "Size limit exceeded")
+            jsonError(Response.Status.PAYLOAD_TOO_LARGE, e.message ?: "Size limit exceeded")
+        } catch (e: StorageFullException) {
+            tempFile.delete()
+            transferManager.failTransfer(control.id, e.message ?: "Storage limit reached")
+            jsonError(InsufficientStorageStatus, e.message ?: "Device storage limit reached")
+        } catch (e: Exception) {
+            tempFile.delete()
+            transferManager.failTransfer(control.id, e.message ?: "Upload failed")
+            jsonError(Response.Status.INTERNAL_ERROR, "Upload failed")
+        }
+    }
+
+    private fun handleMultipartUpload(
+        session: IHTTPSession,
+        remoteIp: String,
+        settings: AppSettings,
+    ): Response {
+        val maxBytes = settings.maxUploadBytes
+        val filesMap = HashMap<String, String>()
+        return try {
+            session.parseBody(filesMap)
+            val uploadedKeys = filesMap.keys.filter { it != "postData" }
+            if (uploadedKeys.isEmpty()) {
+                return jsonError(Response.Status.BAD_REQUEST, "No file part received")
+            }
+            if (!fileManager.hasStorageHeadroom(0L)) {
+                return jsonError(InsufficientStorageStatus, "Device storage limit reached")
+            }
+            val savedArray = JSONArray()
+            for (key in uploadedKeys) {
+                val tempPath = filesMap[key] ?: continue
+                val tempFile = File(tempPath)
+                if (!tempFile.exists()) continue
+                if (tempFile.length() > maxBytes) {
+                    return jsonError(Response.Status.PAYLOAD_TOO_LARGE, "Uploaded file exceeds limit")
+                }
+                val originalName = session.parameters[key]?.firstOrNull() ?: tempFile.name
+                val control = transferManager.startTransfer(
+                    fileName = SecurityValidator.sanitizeFilename(originalName),
+                    direction = TransferDirection.UPLOAD,
+                    totalBytes = tempFile.length(),
+                    clientIp = remoteIp,
+                )
+                if (settings.requireUploadApproval) {
+                    val staged = fileManager.createTempUploadFile()
+                    tempFile.copyTo(staged, overwrite = true)
+                    tempFile.delete()
+                    val pending = fileManager.stagePendingUpload(staged, originalName, remoteIp)
+                    transferManager.completeTransfer(control.id, pending.sizeBytes)
+                } else {
+                    val saved = fileManager.commitUploadedFile(tempFile, originalName)
+                    transferManager.completeTransfer(control.id, saved.sizeBytes)
+                    savedArray.put(fileToJson(saved))
+                }
+            }
+            jsonOk(
+                JSONObject()
+                    .put("pendingApproval", settings.requireUploadApproval)
+                    .put("files", savedArray),
+                if (settings.requireUploadApproval) Response.Status.ACCEPTED else Response.Status.CREATED,
+            )
+        } finally {
+            filesMap.values.forEach { path ->
+                runCatching { File(path).takeIf { it.exists() }?.delete() }
+            }
+        }
+    }
+
+    private fun handleArchiveDownload(session: IHTTPSession, remoteIp: String): Response {
+        val idsParam = session.parameters["ids"]?.firstOrNull()
+        val queryParam = session.parameters["q"]?.firstOrNull()
+        val originParam = session.parameters["origin"]?.firstOrNull()
+
+        val selectedFiles: List<SharedFileItem> = if (!idsParam.isNullOrBlank()) {
+            idsParam.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .mapNotNull { fileManager.getFileById(it) }
+        } else {
+            fileManager.listFiles(queryParam).filter { item ->
+                originParam.isNullOrBlank() || item.origin.name.equals(originParam, ignoreCase = true)
+            }
+        }
+
+        if (selectedFiles.isEmpty()) {
+            return jsonError(Response.Status.NOT_FOUND, "No files available to download")
+        }
+
+        if (!transferSemaphore.tryAcquire(2, TimeUnit.SECONDS)) {
+            return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many concurrent transfers")
+        }
+
+        val totalKnownBytes = selectedFiles.sumOf { fileManager.resolveActualSize(it).coerceAtLeast(0L) }
+        val requestedTransferId = session.headers["x-transfer-id"] ?: session.parameters["transferId"]?.firstOrNull()
+        val archiveLabel = "LocalShare (${selectedFiles.size} files).zip"
+        val control = transferManager.startTransfer(
+            fileName = archiveLabel,
+            direction = TransferDirection.DOWNLOAD,
+            totalBytes = totalKnownBytes,
+            clientIp = remoteIp,
+            requestedId = requestedTransferId,
+        )
+
+        return try {
+            val pipedIn = PipedInputStream(64 * 1024)
+            val pipedOut = PipedOutputStream(pipedIn)
+            control.activeStream = pipedIn
+
+            executor.execute {
+                var bytesWrittenFromSources = 0L
+                val usedNames = HashSet<String>()
+                var failedMessage: String? = null
+                try {
+                    ZipOutputStream(pipedOut).use { zos ->
+                        zos.setLevel(Deflater.BEST_SPEED)
+                        val buf = ByteArray(64 * 1024)
+                        for (item in selectedFiles) {
+                            if (control.cancelled.get()) break
+                            val stream = fileManager.openInputStream(item) ?: continue
+                            val entryName = resolveUniqueZipEntryName(item.displayName, usedNames)
+                            stream.use { input ->
+                                zos.putNextEntry(ZipEntry(entryName))
+                                while (true) {
+                                    if (control.cancelled.get()) {
+                                        throw IOException("Transfer cancelled")
+                                    }
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    zos.write(buf, 0, read)
+                                    bytesWrittenFromSources += read
+                                    transferManager.updateProgress(control.id, bytesWrittenFromSources, totalKnownBytes)
+                                }
+                                zos.closeEntry()
+                            }
+                        }
+                        zos.flush()
+                    }
+                } catch (e: Exception) {
+                    failedMessage = e.message ?: "Archive interrupted"
+                } finally {
+                    runCatching { pipedOut.close() }
+                    when {
+                        control.cancelled.get() -> transferManager.cancelTransfer(control.id)
+                        failedMessage != null -> transferManager.failTransfer(control.id, failedMessage!!)
+                        else -> transferManager.completeTransfer(control.id, bytesWrittenFromSources)
+                    }
+                    transferSemaphore.release()
+                }
+            }
+
+            val response = newChunkedResponse(Response.Status.OK, "application/zip", pipedIn)
+            response.addHeader("Content-Disposition", buildContentDisposition("attachment", "LocalShare-Files.zip"))
+            applySecurityHeaders(response)
+            response
+        } catch (e: Exception) {
+            transferSemaphore.release()
+            transferManager.failTransfer(control.id, e.message ?: "Archive failed")
+            throw e
+        }
+    }
+
+    private fun resolveUniqueZipEntryName(rawName: String, usedNames: MutableSet<String>): String {
+        val safe = SecurityValidator.sanitizeFilename(rawName)
+        if (usedNames.add(safe)) return safe
+        val dot = safe.lastIndexOf('.')
+        val stem = if (dot > 0) safe.substring(0, dot) else safe
+        val ext = if (dot > 0) safe.substring(dot) else ""
+        var counter = 1
+        while (counter < 10_000) {
+            val candidate = "$stem ($counter)$ext"
+            if (usedNames.add(candidate)) return candidate
+            counter++
+        }
+        return "${System.nanoTime()}_$safe"
+    }
+
+    private fun handleFileDownloadOrPreview(
+        session: IHTTPSession,
+        id: String,
+        remoteIp: String,
+        inline: Boolean,
+    ): Response {
+        val item = fileManager.getFileById(id)
+            ?: return jsonError(Response.Status.NOT_FOUND, "File not found")
+
+        if (inline && !item.isPreviewable) {
+            return jsonError(Response.Status.UNSUPPORTED_MEDIA_TYPE, "Preview not supported for this file")
+        }
+
+        if (!transferSemaphore.tryAcquire(2, TimeUnit.SECONDS)) {
+            return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many concurrent transfers")
+        }
+
+        val totalSize = fileManager.resolveActualSize(item)
+        val rangeHeader = session.headers["range"]
+        val stream = fileManager.openInputStream(item)
+        if (stream == null) {
+            transferSemaphore.release()
+            return jsonError(Response.Status.NOT_FOUND, "File unavailable")
+        }
+
+        val requestedTransferId = session.headers["x-transfer-id"] ?: session.parameters["transferId"]?.firstOrNull()
+        val control = if (!inline) {
+            transferManager.startTransfer(
+                fileName = item.displayName,
+                direction = TransferDirection.DOWNLOAD,
+                totalBytes = totalSize,
+                clientIp = remoteIp,
+                requestedId = requestedTransferId,
+            )
+        } else null
+
+        return try {
+            var start = 0L
+            var end = (totalSize - 1L).coerceAtLeast(0L)
+            var isPartial = false
+
+            if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=") && totalSize > 0L) {
+                val spec = rangeHeader.removePrefix("bytes=").substringBefore(',')
+                val parts = spec.split('-')
+                val reqStart = parts.getOrNull(0)?.toLongOrNull()
+                val reqEnd = parts.getOrNull(1)?.toLongOrNull()
+                if (reqStart != null) {
+                    start = reqStart.coerceIn(0L, end)
+                    if (reqEnd != null && reqEnd >= start) {
+                        end = reqEnd.coerceAtMost(totalSize - 1L)
+                    }
+                    isPartial = true
+                }
+            }
+
+            if (start > 0L) {
+                skipFully(stream, start)
+            }
+            val contentLength = when {
+                isPartial && totalSize > 0L -> (end - start + 1L).coerceAtLeast(0L)
+                totalSize >= 0L -> totalSize
+                else -> -1L
+            }
+            val trackedStream = TrackedDownloadInputStream(
+                delegate = stream,
+                maxBytesToRead = contentLength,
+                onProgress = { transferred ->
+                    control?.let { transferManager.updateProgress(it.id, transferred, contentLength) }
+                },
+                onComplete = { transferred ->
+                    control?.let { transferManager.completeTransfer(it.id, transferred) }
+                    transferSemaphore.release()
+                },
+                onAbort = { reason ->
+                    control?.let {
+                        if (it.cancelled.get()) transferManager.cancelTransfer(it.id)
+                        else transferManager.failTransfer(it.id, reason)
+                    }
+                    transferSemaphore.release()
+                },
+                control = control,
+            )
+            control?.activeStream = trackedStream
+
+            val mime = if (inline) item.mimeType else "application/octet-stream"
+            val status = if (isPartial) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+            val response = if (contentLength >= 0L) {
+                newFixedLengthResponse(status, mime, trackedStream, contentLength)
+            } else {
+                newChunkedResponse(status, mime, trackedStream)
+            }
+
+            val disposition = if (inline) "inline" else "attachment"
+            response.addHeader("Content-Disposition", buildContentDisposition(disposition, item.displayName))
+            response.addHeader("Accept-Ranges", "bytes")
+            if (isPartial && totalSize > 0L) {
+                response.addHeader("Content-Range", "bytes $start-$end/$totalSize")
+            }
+            applySecurityHeaders(response, allowSameOriginFrame = inline)
+            response
+        } catch (e: Exception) {
+            runCatching { stream.close() }
+            control?.let { transferManager.failTransfer(it.id, e.message ?: "Download failed") }
+            transferSemaphore.release()
+            throw e
+        }
+    }
+
+    private fun serveWebAsset(uri: String): Response {
+        val cleanPath = when {
+            uri == "/" || uri.isBlank() -> "web/index.html"
+            uri == "/styles.css" -> "web/styles.css"
+            uri == "/app.js" -> "web/app.js"
+            uri == "/favicon.svg" -> "web/favicon.svg"
+            else -> return jsonError(Response.Status.NOT_FOUND, "Not found")
+        }
+
+        val mime = when {
+            cleanPath.endsWith(".html") -> "text/html; charset=utf-8"
+            cleanPath.endsWith(".css") -> "text/css; charset=utf-8"
+            cleanPath.endsWith(".js") -> "application/javascript; charset=utf-8"
+            cleanPath.endsWith(".svg") -> "image/svg+xml"
+            else -> "application/octet-stream"
+        }
+
+        return try {
+            val bytes = context.assets.open(cleanPath).use { it.readBytes() }
+            val resp = newFixedLengthResponse(Response.Status.OK, mime, bytes.inputStream(), bytes.size.toLong())
+            applySecurityHeaders(resp, isHtml = cleanPath.endsWith(".html"))
+            resp
+        } catch (_: IOException) {
+            jsonError(Response.Status.NOT_FOUND, "Asset missing")
+        }
+    }
+
+    private fun extractSessionToken(session: IHTTPSession): String? {
+        session.headers["x-session-token"]?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+        val auth = session.headers["authorization"]
+        if (!auth.isNullOrBlank() && auth.startsWith("Bearer ", ignoreCase = true)) {
+            return auth.substring(7).trim()
+        }
+        session.parameters["token"]?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+        val cookieHeader = session.headers["cookie"] ?: return null
+        return cookieHeader.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("ls_session=") }
+            ?.substringAfter("ls_session=")
+            ?.trim()
+    }
+
+    private fun readSmallBody(session: IHTTPSession, maxBytes: Int): String? {
+        val len = session.headers["content-length"]?.toIntOrNull() ?: return null
+        if (len <= 0 || len > maxBytes) return null
+        val buffer = ByteArray(len)
+        var offset = 0
+        val input = session.inputStream
+        while (offset < len) {
+            val read = input.read(buffer, offset, len - offset)
+            if (read <= 0) break
+            offset += read
+        }
+        return String(buffer, 0, offset, Charsets.UTF_8)
+    }
+
+    private fun skipFully(input: InputStream, bytesToSkip: Long) {
+        var remaining = bytesToSkip
+        val skipBuf = ByteArray(8192)
+        while (remaining > 0L) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val read = input.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remaining).toInt())
+                if (read <= 0) break
+                remaining -= read
+            }
+        }
+    }
+
+    private fun fileToJson(item: SharedFileItem): JSONObject {
+        return JSONObject()
+            .put("id", item.id)
+            .put("name", item.displayName)
+            .put("sizeBytes", item.sizeBytes)
+            .put("mimeType", item.mimeType)
+            .put("origin", item.origin.name)
+            .put("addedAtMs", item.addedAtMs)
+            .put("previewable", item.isPreviewable)
+    }
+
+    private fun textToJson(item: SharedTextItem): JSONObject {
+        return JSONObject()
+            .put("id", item.id)
+            .put("content", item.content)
+            .put("sender", item.sender.name)
+            .put("senderLabel", item.senderLabel)
+            .put("createdAtMs", item.createdAtMs)
+    }
+
+    private fun isAllowedRequestOrigin(session: IHTTPSession): Boolean {
+        val secFetchSite = session.headers["sec-fetch-site"]?.trim()?.lowercase()
+        if (secFetchSite == "cross-site") {
+            return false
+        }
+        val originHeader = session.headers["origin"]?.trim()
+        if (!originHeader.isNullOrEmpty()) {
+            if (originHeader.equals("null", ignoreCase = true)) {
+                return false
+            }
+            val originUri = runCatching { URI(originHeader) }.getOrNull() ?: return false
+            val originHost = originUri.host?.trim('[', ']')?.lowercase() ?: return false
+            val originPort = if (originUri.port > 0) originUri.port else if (originUri.scheme == "https") 443 else 80
+
+            val hostHeader = session.headers["host"]?.trim()
+            if (!hostHeader.isNullOrEmpty()) {
+                val parsedHost = runCatching { URI("http://$hostHeader") }.getOrNull() ?: return false
+                val expectedHost = parsedHost.host?.trim('[', ']')?.lowercase() ?: return false
+                val expectedPort = if (parsedHost.port > 0) parsedHost.port else listeningPort
+                if (originHost != expectedHost || originPort != expectedPort) {
+                    return false
+                }
+            } else if (originPort != listeningPort) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun jsonOk(
+        json: JSONObject,
+        status: Response.Status = Response.Status.OK,
+    ): Response {
+        val resp = newFixedLengthResponse(status, "application/json; charset=utf-8", json.toString())
+        applySecurityHeaders(resp)
+        return resp
+    }
+
+    private fun jsonError(status: Response.IStatus, message: String): Response {
+        val json = JSONObject().put("error", message)
+        val resp = newFixedLengthResponse(status, "application/json; charset=utf-8", json.toString())
+        applySecurityHeaders(resp)
+        return resp
+    }
+
+    private object InsufficientStorageStatus : Response.IStatus {
+        override fun getDescription(): String = "507 Insufficient Storage"
+        override fun getRequestStatus(): Int = 507
+    }
+
+    private fun applySecurityHeaders(
+        response: Response,
+        isHtml: Boolean = false,
+        allowSameOriginFrame: Boolean = false,
+    ) {
+        response.addHeader("X-Content-Type-Options", "nosniff")
+        response.addHeader("X-Frame-Options", if (allowSameOriginFrame) "SAMEORIGIN" else "DENY")
+        response.addHeader("Referrer-Policy", "no-referrer")
+        response.addHeader("Cache-Control", if (isHtml) "no-cache" else "no-store")
+        if (isHtml) {
+            response.addHeader(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none';",
+            )
+        } else if (allowSameOriginFrame) {
+            response.addHeader("Content-Security-Policy", "frame-ancestors 'self';")
+        }
+    }
+
+    private class InterruptedUploadException(message: String) : IOException(message)
+    private class UploadLimitException(message: String) : IOException(message)
+    private class StorageFullException(message: String) : IOException(message)
+
+    private class LocalTempFileManager(
+        private val tempDir: File,
+    ) : TempFileManager {
+        private val createdFiles = Collections.synchronizedList(mutableListOf<LocalTempFile>())
+
+        override fun clear() {
+            synchronized(createdFiles) {
+                createdFiles.forEach { runCatching { it.delete() } }
+                createdFiles.clear()
+            }
+        }
+
+        override fun createTempFile(filenameHint: String?): TempFile {
+            tempDir.mkdirs()
+            val file = LocalTempFile(tempDir)
+            createdFiles.add(file)
+            return file
+        }
+    }
+
+    private class LocalTempFile(tempDir: File) : TempFile {
+        private val file: File = File.createTempFile("ls_mp_", ".tmp", tempDir)
+        private var out: OutputStream? = null
+
+        override fun delete() {
+            runCatching { out?.close() }
+            out = null
+            if (file.exists() && !file.delete()) {
+                throw IOException("Could not delete temp file: ${file.name}")
+            }
+        }
+
+        override fun getName(): String = file.absolutePath
+
+        override fun open(): OutputStream {
+            val stream = FileOutputStream(file)
+            out = stream
+            return stream
+        }
+    }
+
+    private class BoundedAsyncRunner(
+        private val executor: ExecutorService,
+    ) : AsyncRunner {
+        private val running = Collections.synchronizedList(mutableListOf<ClientHandler>())
+
+        override fun closeAll() {
+            synchronized(running) {
+                running.toList().forEach { runCatching { it.close() } }
+                running.clear()
+            }
+        }
+
+        override fun closed(clientHandler: ClientHandler) {
+            running.remove(clientHandler)
+        }
+
+        override fun exec(code: ClientHandler) {
+            running.add(code)
+            try {
+                executor.execute(code)
+            } catch (_: Exception) {
+                running.remove(code)
+                runCatching { code.close() }
+            }
+        }
+    }
+
+    private fun buildContentDisposition(disposition: String, rawName: String): String {
+        val sanitized = SecurityValidator.sanitizeFilename(rawName)
+        val asciiFallback = sanitized
+            .map { ch -> if (ch.code in 32..126 && ch != '"' && ch != '\\' && ch != ';') ch else '_' }
+            .joinToString("")
+            .ifBlank { "shared_file" }
+        val utf8Encoded = URLEncoder.encode(sanitized, "UTF-8").replace("+", "%20")
+        return "$disposition; filename=\"$asciiFallback\"; filename*=UTF-8''$utf8Encoded"
+    }
+
+    private class TrackedDownloadInputStream(
+        delegate: InputStream,
+        private val maxBytesToRead: Long,
+        private val onProgress: (Long) -> Unit,
+        private val onComplete: (Long) -> Unit,
+        private val onAbort: (String) -> Unit,
+        private val control: TransferManager.TransferControl?,
+    ) : FilterInputStream(delegate) {
+
+        private var bytesRead = 0L
+        private var finished = false
+        private var eofReached = false
+
+        override fun read(): Int {
+            if (control?.cancelled?.get() == true) throw IOException("Transfer cancelled")
+            if (maxBytesToRead >= 0L && bytesRead >= maxBytesToRead) {
+                eofReached = true
+                return -1
+            }
+            val b = super.read()
+            if (b != -1) {
+                bytesRead++
+                onProgress(bytesRead)
+            } else {
+                eofReached = true
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (control?.cancelled?.get() == true) throw IOException("Transfer cancelled")
+            if (maxBytesToRead >= 0L && bytesRead >= maxBytesToRead) {
+                eofReached = true
+                return -1
+            }
+            val toRead = if (maxBytesToRead >= 0L) {
+                minOf(len.toLong(), maxBytesToRead - bytesRead).toInt()
+            } else len
+            val count = super.read(b, off, toRead)
+            if (count > 0) {
+                bytesRead += count
+                onProgress(bytesRead)
+            } else if (count == -1) {
+                eofReached = true
+            }
+            return count
+        }
+
+        override fun close() {
+            try {
+                super.close()
+            } finally {
+                if (!finished) {
+                    finished = true
+                    if (control?.cancelled?.get() == true) {
+                        onAbort("Cancelled")
+                    } else if ((maxBytesToRead >= 0L && bytesRead >= maxBytesToRead) || (maxBytesToRead < 0L && eofReached)) {
+                        onComplete(bytesRead)
+                    } else {
+                        onAbort("Interrupted")
+                    }
+                }
+            }
+        }
+    }
+}

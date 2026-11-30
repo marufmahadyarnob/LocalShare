@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">LocalShare</string>
+    <string name="notification_channel_name">LocalShare Server</string>
+    <string name="notification_channel_desc">Keeps the local Wi-Fi file server active in the background</string>
+    <string name="notification_title">LocalShare active on Wi-Fi</string>
+    <string name="notification_stop_action">Stop</string>
+    <string name="cd_qr_code">LocalShare access QR code</string>
+    <string name="cd_copy_url">Copy access URL</string>
+    <string name="cd_fullscreen_qr">Expand QR code</string>
+    <string name="cd_restart_server">Restart server</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_back">Navigate back</string>
+</resources>

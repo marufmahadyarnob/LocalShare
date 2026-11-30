@@ -1,0 +1,238 @@
+package com.example.security
+
+import com.example.domain.model.ClientSessionInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+
+class SessionManager {
+
+    companion object {
+        const val MAX_ACTIVE_SESSIONS = 32
+    }
+
+    private val secureRandom = SecureRandom()
+    private var masterToken: String? = null
+    private var masterTokenCreatedAtMs: Long = 0L
+    private var sessionTimeoutMs: Long = 60L * 60L * 1000L
+
+    private data class ActiveSession(
+        val token: String,
+        val clientIp: String,
+        val deviceHint: String,
+        val connectedAtMs: Long,
+        var lastSeenAtMs: Long,
+        var expiresAtMs: Long,
+        var requestCount: Long,
+    )
+
+    private val sessions = ConcurrentHashMap<String, ActiveSession>()
+
+    private val _activeSessions = MutableStateFlow<List<ClientSessionInfo>>(emptyList())
+    val activeSessions: StateFlow<List<ClientSessionInfo>> = _activeSessions.asStateFlow()
+
+    @Synchronized
+    fun rotateMasterToken(timeoutMinutes: Int): String {
+        sessions.clear()
+        val bytes = ByteArray(24)
+        secureRandom.nextBytes(bytes)
+        val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        masterToken = token
+        masterTokenCreatedAtMs = System.currentTimeMillis()
+        sessionTimeoutMs = timeoutMinutes.coerceIn(5, 720).toLong() * 60L * 1000L
+        emitSessions()
+        return token
+    }
+
+    @Synchronized
+    fun updateTimeoutMinutes(timeoutMinutes: Int) {
+        sessionTimeoutMs = timeoutMinutes.coerceIn(5, 720).toLong() * 60L * 1000L
+    }
+
+    @Synchronized
+    fun currentMasterToken(): String? = masterToken
+
+    @Synchronized
+    fun invalidateAll() {
+        masterToken = null
+        sessions.clear()
+        emitSessions()
+    }
+
+    /**
+     * Exchanges the QR/URL bootstrap token for a client-specific session token,
+     * or validates an already-issued session token bound to [clientIp].
+     */
+    @Synchronized
+    fun authenticateOrCreateSession(
+        presentedToken: String?,
+        clientIp: String,
+        userAgent: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String? {
+        if (presentedToken.isNullOrBlank()) return null
+        purgeExpiredLocked(nowMs)
+
+        // Check existing client session token first and verify IP binding
+        val existing = sessions[presentedToken]
+        if (existing != null && existing.expiresAtMs > nowMs) {
+            if (!ipsMatch(existing.clientIp, clientIp)) {
+                return null
+            }
+            existing.lastSeenAtMs = nowMs
+            existing.expiresAtMs = nowMs + sessionTimeoutMs
+            existing.requestCount += 1
+            emitSessions()
+            return existing.token
+        }
+
+        // Otherwise check against master bootstrap token using constant-time comparison
+        val currentMaster = masterToken ?: return null
+        if (!constantTimeEquals(presentedToken, currentMaster)) {
+            return null
+        }
+
+        // Enforce active session cap to prevent unbounded memory growth
+        if (sessions.size >= MAX_ACTIVE_SESSIONS) {
+            val oldest = sessions.values.minByOrNull { it.lastSeenAtMs }
+            if (oldest != null) {
+                sessions.remove(oldest.token)
+            }
+        }
+
+        // Issue a dedicated per-client session token
+        val bytes = ByteArray(24)
+        secureRandom.nextBytes(bytes)
+        val sessionToken = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val newSession = ActiveSession(
+            token = sessionToken,
+            clientIp = normalizeIp(clientIp),
+            deviceHint = summarizeUserAgent(userAgent),
+            connectedAtMs = nowMs,
+            lastSeenAtMs = nowMs,
+            expiresAtMs = nowMs + sessionTimeoutMs,
+            requestCount = 1L,
+        )
+        sessions[sessionToken] = newSession
+        emitSessions()
+        return sessionToken
+    }
+
+    /**
+     * Validates a token and returns the scoped per-client session token (never returns masterToken).
+     */
+    @Synchronized
+    fun validateAndResolveSessionToken(
+        token: String?,
+        clientIp: String,
+        userAgent: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String? {
+        if (token.isNullOrBlank()) return null
+        purgeExpiredLocked(nowMs)
+
+        val session = sessions[token]
+        if (session != null && session.expiresAtMs > nowMs) {
+            if (!ipsMatch(session.clientIp, clientIp)) {
+                return null
+            }
+            session.lastSeenAtMs = nowMs
+            session.expiresAtMs = nowMs + sessionTimeoutMs
+            session.requestCount += 1
+            emitSessions()
+            return session.token
+        }
+
+        // Exchange master token into a dedicated per-client session token
+        val currentMaster = masterToken
+        if (currentMaster != null && constantTimeEquals(token, currentMaster)) {
+            return authenticateOrCreateSession(token, clientIp, userAgent, nowMs)
+        }
+        return null
+    }
+
+    @Synchronized
+    fun validateSessionToken(
+        token: String?,
+        clientIp: String,
+        userAgent: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        return validateAndResolveSessionToken(token, clientIp, userAgent, nowMs) != null
+    }
+
+    @Synchronized
+    fun getSessionExpiry(token: String?): Long? {
+        if (token.isNullOrBlank()) return null
+        return sessions[token]?.expiresAtMs
+    }
+
+    @Synchronized
+    fun purgeExpired(nowMs: Long = System.currentTimeMillis()) {
+        if (purgeExpiredLocked(nowMs)) {
+            emitSessions()
+        }
+    }
+
+    private fun purgeExpiredLocked(nowMs: Long): Boolean {
+        val before = sessions.size
+        val iter = sessions.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value.expiresAtMs <= nowMs) {
+                iter.remove()
+            }
+        }
+        return sessions.size != before
+    }
+
+    private fun emitSessions() {
+        _activeSessions.value = sessions.values
+            .sortedByDescending { it.lastSeenAtMs }
+            .map {
+                ClientSessionInfo(
+                    sessionIdMasked = "••${it.token.takeLast(6)}",
+                    clientIp = it.clientIp,
+                    deviceHint = it.deviceHint,
+                    connectedAtMs = it.connectedAtMs,
+                    lastSeenAtMs = it.lastSeenAtMs,
+                    expiresAtMs = it.expiresAtMs,
+                    requestCount = it.requestCount,
+                )
+            }
+    }
+
+    private fun normalizeIp(rawIp: String): String =
+        rawIp.trim().removePrefix("::ffff:").substringBefore('%')
+
+    private fun ipsMatch(sessionIp: String, requestIp: String): Boolean =
+        normalizeIp(sessionIp) == normalizeIp(requestIp)
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun summarizeUserAgent(ua: String?): String {
+        if (ua.isNullOrBlank()) return "Browser Client"
+        val lower = ua.lowercase()
+        val os = when {
+            "iphone" in lower || "ipad" in lower -> "iOS"
+            "android" in lower -> "Android"
+            "macintosh" in lower || "mac os" in lower -> "macOS"
+            "windows" in lower -> "Windows"
+            "linux" in lower -> "Linux"
+            else -> "Device"
+        }
+        val browser = when {
+            "edg/" in lower -> "Edge"
+            "firefox/" in lower -> "Firefox"
+            "chrome/" in lower && "safari/" in lower -> "Chrome"
+            "safari/" in lower -> "Safari"
+            else -> "Browser"
+        }
+        return "$os • $browser"
+    }
+}

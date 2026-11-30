@@ -1,0 +1,158 @@
+name: Release LocalShare APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release version tag (e.g. v1.0.0). Leave empty for a manual test pre-release."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    name: Build & Publish Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            VERSION="$REF_NAME"
+            IS_PRERELEASE="false"
+          elif [ -n "$INPUT_TAG" ]; then
+            VERSION="$INPUT_TAG"
+            IS_PRERELEASE="false"
+          else
+            VERSION="v1.0.0-manual.${RUN_NUMBER}"
+            IS_PRERELEASE="true"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Build APK (production-signed if secrets configured, otherwise debug fallback)
+        id: build
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ runner.temp }}/upload-keystore.jks
+        run: |
+          mkdir -p dist
+
+          run_gradle() {
+            if [ -f "./gradlew" ]; then
+              chmod +x ./gradlew
+              ./gradlew "$@"
+            else
+              gradle "$@"
+            fi
+          }
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Production signing secrets detected. Building signed release APK..."
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            run_gradle :app:assembleRelease --no-daemon --stacktrace
+
+            APK_NAME="LocalShare-${VERSION}.apk"
+            cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+            echo "signing_mode=production" >> "$GITHUB_OUTPUT"
+          else
+            echo "Production signing secrets not configured. Falling back to Debug/Test APK..."
+            if [ ! -f debug.keystore ]; then
+              if [ -f debug.keystore.base64 ]; then
+                base64 -d debug.keystore.base64 > debug.keystore
+              else
+                keytool -genkeypair -v \
+                  -keystore debug.keystore \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA \
+                  -keysize 2048 \
+                  -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US"
+              fi
+            fi
+
+            run_gradle :app:assembleDebug --no-daemon --stacktrace
+
+            APK_NAME="LocalShare-${VERSION}-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/${APK_NAME}"
+            echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "dist/${APK_NAME}"
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: |
+          rm -f "${{ runner.temp }}/upload-keystore.jks"
+
+      - name: Generate release notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          SIGNING_MODE: ${{ steps.build.outputs.signing_mode }}
+        run: |
+          {
+            echo "## LocalShare ${VERSION}"
+            echo ""
+            if [ "$SIGNING_MODE" = "production" ]; then
+              echo "**Build Type:** Production Release APK (signed with release keystore)"
+            else
+              echo "**Build Type:** Test / Debug APK (signed with debug key — production signing secrets are not configured)"
+            fi
+            echo ""
+            echo "### Download & Install"
+            echo "1. Under **Assets** below, download \`${APK_NAME}\`."
+            echo "2. Open the downloaded \`.apk\` file on your Android device (Android 8.0+ / API 26+)."
+            echo "3. Allow installation from your browser or file manager if prompted."
+          } > release-notes.md
+
+      - name: Upload Release APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalShare-Release-${{ steps.meta.outputs.version }}
+          path: dist/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Create GitHub Release and upload APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.version }}
+          name: LocalShare ${{ steps.meta.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ steps.meta.outputs.is_prerelease }}
+          files: dist/*.apk

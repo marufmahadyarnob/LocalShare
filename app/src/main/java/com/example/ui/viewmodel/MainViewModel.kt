@@ -1,0 +1,250 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.LocalShareApplication
+import com.example.domain.model.AppSettings
+import com.example.domain.model.ClientSessionInfo
+import com.example.domain.model.NetworkSnapshot
+import com.example.domain.model.PendingUploadItem
+import com.example.domain.model.ServerState
+import com.example.domain.model.SharedFileItem
+import com.example.domain.model.SharedTextItem
+import com.example.domain.model.TextSender
+import com.example.domain.model.TransferRecord
+import com.example.qr.QrManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as LocalShareApplication
+    private val serverManager = app.serverManager
+    private val networkManager = app.networkManager
+    private val sessionManager = app.sessionManager
+    private val fileManager = app.fileManager
+    private val textShareRepository = app.textShareRepository
+    private val transferManager = app.transferManager
+    private val settingsRepository = app.settingsRepository
+
+    val serverState: StateFlow<ServerState> = serverManager.serverState
+    val networkState: StateFlow<NetworkSnapshot> = networkManager.networkState
+    val files: StateFlow<List<SharedFileItem>> = fileManager.files
+    val pendingUploads: StateFlow<List<PendingUploadItem>> = fileManager.pendingUploads
+    val texts: StateFlow<List<SharedTextItem>> = textShareRepository.texts
+    val transfers: StateFlow<List<TransferRecord>> = transferManager.transfers
+    val sessions: StateFlow<List<ClientSessionInfo>> = sessionManager.activeSessions
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AppSettings(),
+    )
+
+    private val _qrBitmap = MutableStateFlow<ImageBitmap?>(null)
+    val qrBitmap: StateFlow<ImageBitmap?> = _qrBitmap.asStateFlow()
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    init {
+        serverManager.initialize()
+        viewModelScope.launch {
+            serverState.collectLatest { state ->
+                val payload = state.qrPayload
+                _qrBitmap.value = if (!payload.isNullOrBlank()) {
+                    QrManager.generateQrBitmap(payload, sizePx = 640)
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    fun startServer() = serverManager.startServer()
+
+    fun stopServer() = serverManager.stopServer()
+
+    fun restartServer() = serverManager.restartServer()
+
+    fun clearServerError() = serverManager.clearError()
+
+    fun refreshNetwork() {
+        networkManager.updateSnapshot()
+    }
+
+    fun addHostFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val count = fileManager.addHostSafUris(uris)
+            if (count > 0) {
+                _toastEvents.tryEmit("Added $count file${if (count == 1) "" else "s"}")
+            } else {
+                _toastEvents.tryEmit("No new files added")
+            }
+        }
+    }
+
+    fun exportReceivedFile(item: SharedFileItem, destinationUri: Uri) {
+        viewModelScope.launch {
+            val ok = fileManager.exportFileToUri(item, destinationUri)
+            _toastEvents.tryEmit(if (ok) "Saved ${item.displayName}" else "Failed to save file")
+        }
+    }
+
+    fun deleteFile(id: String) {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { fileManager.deleteFile(id) }
+            if (removed) {
+                _toastEvents.tryEmit("Removed file")
+            }
+        }
+    }
+
+    fun togglePinFile(id: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { fileManager.togglePinFile(id) }
+            if (updated != null) {
+                _toastEvents.tryEmit(if (updated.isPinned) "Pinned ${updated.displayName}" else "Unpinned")
+            }
+        }
+    }
+
+    fun toggleArchiveFile(id: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { fileManager.toggleArchiveFile(id) }
+            if (updated != null) {
+                _toastEvents.tryEmit(if (updated.isArchived) "Archived ${updated.displayName}" else "Restored from archive")
+            }
+        }
+    }
+
+    fun approvePendingUpload(id: String) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { fileManager.approvePendingUpload(id) }
+            _toastEvents.tryEmit(
+                if (saved != null) "Approved ${saved.displayName}" else "Pending upload unavailable"
+            )
+        }
+    }
+
+    fun rejectPendingUpload(id: String) {
+        viewModelScope.launch {
+            val rejected = withContext(Dispatchers.IO) { fileManager.rejectPendingUpload(id) }
+            if (rejected) {
+                _toastEvents.tryEmit("Declined upload")
+            }
+        }
+    }
+
+    fun cancelTransfer(id: String) {
+        transferManager.cancelTransfer(id)
+    }
+
+    fun clearFinishedTransfers() {
+        transferManager.clearFinished()
+    }
+
+    fun sendHostText(content: String) {
+        if (content.isBlank()) {
+            _toastEvents.tryEmit("Enter text to share")
+            return
+        }
+        if (content.length > com.example.storage.TextShareRepository.MAX_TEXT_LENGTH) {
+            _toastEvents.tryEmit("Text exceeds ${com.example.storage.TextShareRepository.MAX_TEXT_LENGTH} character limit")
+            return
+        }
+        val added = textShareRepository.addText(content, TextSender.HOST, settings.value.deviceName)
+        if (added != null) {
+            _toastEvents.tryEmit("Text shared")
+        } else {
+            _toastEvents.tryEmit("Unable to share text")
+        }
+    }
+
+    fun togglePinText(id: String) {
+        val updated = textShareRepository.togglePinText(id)
+        if (updated != null) {
+            _toastEvents.tryEmit(if (updated.isPinned) "Pinned text" else "Unpinned text")
+        }
+    }
+
+    fun toggleArchiveText(id: String) {
+        val updated = textShareRepository.toggleArchiveText(id)
+        if (updated != null) {
+            _toastEvents.tryEmit(if (updated.isArchived) "Archived text" else "Restored text")
+        }
+    }
+
+    fun deleteText(id: String) {
+        textShareRepository.deleteText(id)
+    }
+
+    fun exportTextToUri(item: SharedTextItem, destinationUri: Uri) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openOutputStream(destinationUri)?.use { out ->
+                        out.write(item.content.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+            }
+            _toastEvents.tryEmit(if (ok) "Saved text file" else "Save failed")
+        }
+    }
+
+    fun updatePort(port: Int) {
+        viewModelScope.launch {
+            settingsRepository.updatePort(port)
+            _toastEvents.tryEmit("Port saved ($port)")
+        }
+    }
+
+    fun updateDeviceName(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            settingsRepository.updateDeviceName(clean)
+            _toastEvents.tryEmit("Device name saved")
+        }
+    }
+
+    fun updateMaxUploadMb(mb: Int) {
+        viewModelScope.launch { settingsRepository.updateMaxUploadMb(mb) }
+    }
+
+    fun updateRequireUploadApproval(requireApproval: Boolean) {
+        viewModelScope.launch { settingsRepository.updateRequireUploadApproval(requireApproval) }
+    }
+
+    fun updateSessionTimeout(minutes: Int) {
+        viewModelScope.launch { settingsRepository.updateSessionTimeoutMinutes(minutes) }
+    }
+
+    fun updateKeepScreenAwake(keepAwake: Boolean) {
+        viewModelScope.launch { settingsRepository.updateKeepScreenAwake(keepAwake) }
+    }
+
+    fun clearTemporaryFiles() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { fileManager.cleanupTempFiles() }
+            _toastEvents.tryEmit(
+                if (count > 0) "Cleared $count temporary file${if (count == 1) "" else "s"}"
+                else "No temporary files to clear"
+            )
+        }
+    }
+}
