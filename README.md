@@ -9,11 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/YOUR_USERNAME/LocalShare/releases/latest">
-    <img src="https://img.shields.io/github/v/release/YOUR_USERNAME/LocalShare?style=for-the-badge&color=60A5FA" alt="Latest Release">
+  <a href="https://github.com/marufmahadyarnob/LocalShare/releases/latest">
+    <img src="https://img.shields.io/github/v/release/marufmahadyarnob/LocalShare?style=for-the-badge&color=60A5FA" alt="Latest Release">
   </a>
-  <a href="https://github.com/YOUR_USERNAME/LocalShare">
-    <img src="https://img.shields.io/github/stars/YOUR_USERNAME/LocalShare?style=for-the-badge" alt="GitHub Stars">
+  <a href="https://github.com/marufmahadyarnob/LocalShare">
+    <img src="https://img.shields.io/github/stars/marufmahadyarnob/LocalShare?style=for-the-badge" alt="GitHub Stars">
   </a>
   <img src="https://img.shields.io/badge/Platform-Android-34D399?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Network-Local%20Wi--Fi-60A5FA?style=for-the-badge" alt="Local Wi-Fi">
@@ -24,14 +24,14 @@
 ## Download
 
 <p align="center">
-  <a href="https://github.com/YOUR_USERNAME/LocalShare/releases/latest/download/LocalShare.apk">
+  <a href="https://github.com/marufmahadyarnob/LocalShare/releases/latest/download/LocalShare.apk">
     <img src="https://img.shields.io/badge/Download%20APK-Latest%20Version-34D399?style=for-the-badge&logo=android&logoColor=white" alt="Download APK">
   </a>
 </p>
 
 Download the latest APK and install it on your Android device.
 
-**[Download Latest APK](https://github.com/YOUR_USERNAME/LocalShare/releases/latest/download/LocalShare.apk)**
+**[Download Latest APK](https://github.com/marufmahadyarnob/LocalShare/releases/latest/download/LocalShare.apk)**
 
 ---
 
@@ -87,7 +87,7 @@ File transfers depend on the local network connection between devices. Avoid con
 
 ## Installation
 
-1. Download the latest APK from the [Releases](https://github.com/YOUR_USERNAME/LocalShare/releases/latest) page.
+1. Download the latest APK from the [Releases](https://github.com/marufmahadyarnob/LocalShare/releases/latest) page.
 2. Open the downloaded APK on your Android device.
 3. Allow installation from unknown apps if Android asks.
 4. Install and launch LocalShare.
