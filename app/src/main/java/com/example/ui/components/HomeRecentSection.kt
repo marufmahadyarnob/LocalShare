@@ -4,6 +4,16 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -188,121 +198,134 @@ fun HomeRecentSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .testTag("home_recent_section"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (pendingUploads.isNotEmpty()) {
-            Text(
-                text = "Pending Approval (${pendingUploads.size})",
-                style = MaterialTheme.typography.titleMedium,
-                color = WarningAmber,
-                modifier = Modifier.semantics { heading() },
-            )
-            pendingUploads.forEach { pending ->
-                HomePendingUploadCard(
-                    item = pending,
-                    onApprove = { onApprovePending(pending.id) },
-                    onReject = { onRejectPending(pending.id) },
+        AnimatedVisibility(
+            visible = pendingUploads.isNotEmpty(),
+            enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(160)),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Pending Approval (${pendingUploads.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = WarningAmber,
+                    modifier = Modifier.semantics { heading() },
                 )
+                pendingUploads.forEach { pending ->
+                    HomePendingUploadCard(
+                        item = pending,
+                        onApprove = { onApprovePending(pending.id) },
+                        onReject = { onRejectPending(pending.id) },
+                    )
+                }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (markedFileIds.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(
-                        onClick = { markedFileIds = emptySet() },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_clear_marks_button"),
+        AnimatedContent(
+            targetState = markedFileIds.isNotEmpty(),
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "home_recent_header_mode",
+        ) { inSelection ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (inSelection) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear selection",
-                            tint = PrimaryText,
+                        IconButton(
+                            onClick = { markedFileIds = emptySet() },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_clear_marks_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear selection",
+                                tint = PrimaryText,
+                            )
+                        }
+                        Text(
+                            text = "${markedFileIds.size} marked",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ElectricBlue,
                         )
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val selected = activeFiles.filter { it.id in markedFileIds }
+                                onShareMarkedFiles(selected)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_share_marked_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share marked files",
+                                tint = ElectricBlue,
+                            )
+                        }
+                        IconButton(
+                            onClick = { showDeleteMarkedConfirm = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_delete_marked_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete marked files",
+                                tint = ErrorRed,
+                            )
+                        }
+                    }
+                } else {
                     Text(
-                        text = "${markedFileIds.size} marked",
+                        text = "Recent",
                         style = MaterialTheme.typography.titleMedium,
-                        color = ElectricBlue,
+                        color = PrimaryText,
+                        modifier = Modifier.semantics { heading() },
                     )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            val selected = activeFiles.filter { it.id in markedFileIds }
-                            onShareMarkedFiles(selected)
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_share_marked_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Share marked files",
-                            tint = ElectricBlue,
-                        )
-                    }
-                    IconButton(
-                        onClick = { showDeleteMarkedConfirm = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_delete_marked_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete marked files",
-                            tint = ErrorRed,
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    text = "Recent",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = PrimaryText,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { saveAllTreeLauncher.launch(null) },
-                        enabled = activeFiles.isNotEmpty(),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_download_all_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DownloadForOffline,
-                            contentDescription = "Download all files",
-                            tint = if (activeFiles.isNotEmpty()) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
-                        )
-                    }
-                    IconButton(
-                        onClick = { showDeleteAllConfirm = true },
-                        enabled = hasDeletableFiles,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_delete_all_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = "Delete all unpinned files",
-                            tint = if (hasDeletableFiles) ErrorRed else SecondaryText.copy(alpha = 0.4f),
-                        )
-                    }
-                    TextButton(
-                        onClick = onOpenAllReceive,
-                        modifier = Modifier.testTag("home_recent_view_all_button"),
-                    ) {
-                        Text("View all", color = ElectricBlue)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { saveAllTreeLauncher.launch(null) },
+                            enabled = activeFiles.isNotEmpty(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_download_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DownloadForOffline,
+                                contentDescription = "Download all files",
+                                tint = if (activeFiles.isNotEmpty()) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showDeleteAllConfirm = true },
+                            enabled = hasDeletableFiles,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_delete_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = "Delete all unpinned files",
+                                tint = if (hasDeletableFiles) ErrorRed else SecondaryText.copy(alpha = 0.4f),
+                            )
+                        }
+                        TextButton(
+                            onClick = onOpenAllReceive,
+                            modifier = Modifier.testTag("home_recent_view_all_button"),
+                        ) {
+                            Text("View all", color = ElectricBlue)
+                        }
                     }
                 }
             }
@@ -480,6 +503,11 @@ private fun HomeRecentTextCard(
 ) {
     val isClient = item.sender == TextSender.CLIENT
     val accent = if (isClient) SuccessGreen else ElectricBlue
+    val borderColor by animateColorAsState(
+        targetValue = if (item.isPinned) ElectricBlue.copy(alpha = 0.55f) else BorderSlate,
+        animationSpec = tween(180),
+        label = "recent_text_border",
+    )
 
     Surface(
         modifier = Modifier
@@ -489,7 +517,7 @@ private fun HomeRecentTextCard(
         color = MidnightSurface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (item.isPinned) ElectricBlue.copy(alpha = 0.55f) else BorderSlate,
+            color = borderColor,
         ),
     ) {
         Row(

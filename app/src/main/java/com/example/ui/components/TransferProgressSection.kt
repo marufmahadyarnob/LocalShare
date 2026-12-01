@@ -1,6 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,8 +28,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -53,6 +59,7 @@ fun TransferProgressSection(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize()
             .testTag("transfers_section_card"),
         shape = RoundedCornerShape(20.dp),
         color = MidnightSurface,
@@ -192,17 +199,28 @@ fun TransferProgressCard(
                 }
             }
 
-            val barColor = when (transfer.status) {
+            val targetColor = when (transfer.status) {
                 TransferStatus.COMPLETED -> SuccessGreen
                 TransferStatus.FAILED, TransferStatus.CANCELLED -> ErrorRed
                 TransferStatus.IN_PROGRESS -> ElectricBlue
             }
+            val barColor by animateColorAsState(
+                targetValue = targetColor,
+                animationSpec = tween(220),
+                label = "transfer_bar_color",
+            )
+            val animatedProgress by animateFloatAsState(
+                targetValue = transfer.progressFraction.coerceIn(0f, 1f),
+                animationSpec = tween(180),
+                label = "transfer_progress_anim",
+            )
 
             LinearProgressIndicator(
-                progress = { transfer.progressFraction },
+                progress = { animatedProgress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp),
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp)),
                 color = barColor,
                 trackColor = MidnightSurface,
             )

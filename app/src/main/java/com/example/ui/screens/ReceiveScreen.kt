@@ -525,6 +525,7 @@ fun ReceiveScreen(
                                 TransferProgressCard(
                                     transfer = transfer,
                                     onCancel = { onCancelTransfer(transfer.id) },
+                                    modifier = Modifier.animateItem(),
                                 )
                             }
                         }
@@ -548,6 +549,7 @@ fun ReceiveScreen(
                                     isMarked = item.id in markedFileIds,
                                     inSelectionMode = markedFileIds.isNotEmpty(),
                                     cardTag = "receive_file_card",
+                                    modifier = Modifier.animateItem(),
                                     onCardClick = {
                                         if (markedFileIds.isNotEmpty()) {
                                             toggleMark(item.id)

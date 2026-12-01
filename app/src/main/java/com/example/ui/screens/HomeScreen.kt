@@ -7,11 +7,26 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +79,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -215,6 +231,16 @@ fun HomeScreen(
                 },
                 actions = {
                     val hasDevices = sessions.isNotEmpty()
+                    val deviceBadgeBg by animateColorAsState(
+                        targetValue = if (hasDevices) SuccessGreen.copy(alpha = 0.14f) else MidnightSurface,
+                        animationSpec = tween(220),
+                        label = "device_badge_bg",
+                    )
+                    val deviceBadgeBorder by animateColorAsState(
+                        targetValue = if (hasDevices) SuccessGreen.copy(alpha = 0.45f) else BorderSlate,
+                        animationSpec = tween(220),
+                        label = "device_badge_border",
+                    )
                     Surface(
                         modifier = Modifier
                             .padding(end = 4.dp)
@@ -222,10 +248,10 @@ fun HomeScreen(
                             .clickable(role = Role.Button, onClick = onOpenDevices)
                             .testTag("connected_devices_button"),
                         shape = RoundedCornerShape(14.dp),
-                        color = if (hasDevices) SuccessGreen.copy(alpha = 0.14f) else MidnightSurface,
+                        color = deviceBadgeBg,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (hasDevices) SuccessGreen.copy(alpha = 0.45f) else BorderSlate,
+                            color = deviceBadgeBorder,
                         ),
                     ) {
                         Row(
@@ -239,11 +265,20 @@ fun HomeScreen(
                                 tint = if (hasDevices) SuccessGreen else SecondaryText,
                                 modifier = Modifier.size(16.dp),
                             )
-                            Text(
-                                text = "${sessions.size}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (hasDevices) SuccessGreen else PrimaryText,
-                            )
+                            AnimatedContent(
+                                targetState = sessions.size,
+                                transitionSpec = {
+                                    (slideInVertically { -it / 2 } + fadeIn(tween(180))) togetherWith
+                                        (slideOutVertically { it / 2 } + fadeOut(tween(150)))
+                                },
+                                label = "device_count_anim",
+                            ) { count ->
+                                Text(
+                                    text = "$count",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (count > 0) SuccessGreen else PrimaryText,
+                                )
+                            }
                         }
                     }
 
@@ -368,8 +403,12 @@ fun HomeScreen(
                     }
                 }
 
-                if (transfers.isNotEmpty()) {
-                    item {
+                item {
+                    AnimatedVisibility(
+                        visible = transfers.isNotEmpty(),
+                        enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                        exit = shrinkVertically(tween(180)) + fadeOut(tween(160)),
+                    ) {
                         TransferProgressSection(
                             transfers = transfers,
                             onCancelTransfer = onCancelTransfer,
@@ -473,6 +512,35 @@ private fun CompactServerControlBar(
         }
     }
 
+    val cardBorderColor by animateColorAsState(
+        targetValue = when {
+            isRunning -> SuccessGreen.copy(alpha = 0.44f)
+            isHotspotMode && hotspotState.isReadyForHotspot -> ElectricBlue.copy(alpha = 0.44f)
+            else -> BorderSlate
+        },
+        animationSpec = tween(250),
+        label = "server_card_border",
+    )
+
+    val pulseTransition = rememberInfiniteTransition(label = "server_power_pulse")
+    val pulseProgress by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "pulse_progress",
+    )
+
+    val powerInteraction = remember { MutableInteractionSource() }
+    val powerPressed by powerInteraction.collectIsPressedAsState()
+    val powerScale by animateFloatAsState(
+        targetValue = if (powerPressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "power_press_scale",
+    )
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -483,15 +551,28 @@ private fun CompactServerControlBar(
         color = MidnightSurface,
         border = BorderStroke(
             width = 1.dp,
-            color = when {
-                isRunning -> SuccessGreen.copy(alpha = 0.40f)
-                isHotspotMode && hotspotState.isReadyForHotspot -> ElectricBlue.copy(alpha = 0.40f)
-                else -> BorderSlate
-            },
+            color = cardBorderColor,
         ),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .drawBehind {
+                    val glowTint = when {
+                        isRunning -> SuccessGreen.copy(alpha = 0.09f)
+                        isHotspotMode && hotspotState.isReadyForHotspot -> ElectricBlue.copy(alpha = 0.08f)
+                        else -> Color.Transparent
+                    }
+                    if (glowTint != Color.Transparent) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(glowTint, Color.Transparent),
+                                center = Offset(36.dp.toPx(), 36.dp.toPx()),
+                                radius = size.width * 0.55f,
+                            ),
+                        )
+                    }
+                }
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -499,34 +580,63 @@ private fun CompactServerControlBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Surface(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            enabled = !isStarting,
-                            role = Role.Button,
-                            onClick = if (isRunning) onStop else onStart,
-                        )
-                        .testTag(if (isRunning) "stop_server_button" else "start_server_button"),
-                    shape = CircleShape,
-                    color = buttonColor.copy(alpha = 0.16f),
-                    border = BorderStroke(1.5.dp, buttonColor),
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(54.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isStarting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.5.dp,
-                                color = WarningAmber,
+                    if (isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .graphicsLayer {
+                                    val ringScale = 1f + pulseProgress * 0.24f
+                                    scaleX = ringScale
+                                    scaleY = ringScale
+                                    alpha = (1f - pulseProgress) * 0.42f
+                                }
+                                .drawBehind {
+                                    drawCircle(
+                                        color = SuccessGreen,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                                    )
+                                },
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .graphicsLayer {
+                                scaleX = powerScale
+                                scaleY = powerScale
+                            }
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = powerInteraction,
+                                indication = androidx.compose.material3.ripple(),
+                                enabled = !isStarting,
+                                role = Role.Button,
+                                onClick = if (isRunning) onStop else onStart,
                             )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.PowerSettingsNew,
-                                contentDescription = if (isRunning) "Stop server" else "Start server",
-                                tint = buttonColor,
-                                modifier = Modifier.size(26.dp),
-                            )
+                            .testTag(if (isRunning) "stop_server_button" else "start_server_button"),
+                        shape = CircleShape,
+                        color = buttonColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.5.dp, buttonColor),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isStarting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = WarningAmber,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = if (isRunning) "Stop server" else "Start server",
+                                    tint = buttonColor,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -618,7 +728,11 @@ private fun CompactServerControlBar(
                 }
             }
 
-            if (isHotspotMode && !hotspotState.isReadyForHotspot) {
+            AnimatedVisibility(
+                visible = isHotspotMode && !hotspotState.isReadyForHotspot,
+                enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(160)),
+            ) {
                 HotspotCompactStatusRow(
                     hotspotState = hotspotState,
                     onOpenHotspotSettings = { openSystemHotspotSettings(context) },
@@ -741,11 +855,28 @@ private fun PrimaryTransferButton(
     accent: Color,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "transfer_btn_scale",
+    )
+
     Surface(
         modifier = modifier
             .height(124.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(22.dp))
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.Button,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(22.dp),
         color = MidnightSurface,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
@@ -753,6 +884,15 @@ private fun PrimaryTransferButton(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accent.copy(alpha = 0.13f), Color.Transparent),
+                            center = Offset(size.width * 0.18f, size.height * 0.2f),
+                            radius = size.width * 0.85f,
+                        ),
+                    )
+                }
                 .padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -775,14 +915,18 @@ private fun PrimaryTransferButton(
                         )
                     }
                 }
-                if (badge != null) {
+                AnimatedVisibility(
+                    visible = badge != null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140)),
+                ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = MidnightElevatedSurface,
                         border = BorderStroke(1.dp, BorderSlate),
                     ) {
                         Text(
-                            text = badge,
+                            text = badge.orEmpty(),
                             style = MaterialTheme.typography.labelSmall,
                             color = accent,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),

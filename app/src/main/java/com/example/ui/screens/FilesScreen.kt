@@ -476,6 +476,7 @@ fun FilesScreen(
                         TransferProgressCard(
                             transfer = transfer,
                             onCancel = { onCancelTransfer(transfer.id) },
+                            modifier = Modifier.animateItem(),
                         )
                     }
                 }
@@ -494,6 +495,7 @@ fun FilesScreen(
                             isMarked = item.id in markedFileIds,
                             inSelectionMode = markedFileIds.isNotEmpty(),
                             cardTag = "file_item_card",
+                            modifier = Modifier.animateItem(),
                             onCardClick = {
                                 if (markedFileIds.isNotEmpty()) {
                                     toggleMark(item.id)

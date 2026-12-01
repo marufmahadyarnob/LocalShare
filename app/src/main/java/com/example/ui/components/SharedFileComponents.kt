@@ -1,8 +1,22 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -82,25 +97,63 @@ fun SharedFileCard(
     onToggleMark: () -> Unit,
     onRename: () -> Unit,
     onSave: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isReceived = item.origin == FileOrigin.CLIENT_UPLOADED
     val baseTint = if (isReceived) SuccessGreen else ElectricBlue
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "file_card_scale",
+    )
+    val cardColor by animateColorAsState(
+        targetValue = if (isMarked) MidnightElevatedSurface else MidnightSurface,
+        animationSpec = tween(180),
+        label = "file_card_color",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isMarked -> ElectricBlue
+            item.isPinned -> ElectricBlue.copy(alpha = 0.55f)
+            else -> BorderSlate
+        },
+        animationSpec = tween(180),
+        label = "file_card_border",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isMarked) 1.5.dp else 1.dp,
+        animationSpec = tween(160),
+        label = "file_card_border_width",
+    )
+    val iconContainerColor by animateColorAsState(
+        targetValue = if (isMarked) ElectricBlue.copy(alpha = 0.22f) else baseTint.copy(alpha = 0.14f),
+        animationSpec = tween(180),
+        label = "file_icon_bg",
+    )
+
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onCardClick)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.Button,
+                onClick = onCardClick,
+            )
             .testTag(cardTag),
         shape = RoundedCornerShape(18.dp),
-        color = if (isMarked) MidnightElevatedSurface else MidnightSurface,
+        color = cardColor,
         border = BorderStroke(
-            width = if (isMarked) 1.5.dp else 1.dp,
-            color = when {
-                isMarked -> ElectricBlue
-                item.isPinned -> ElectricBlue.copy(alpha = 0.55f)
-                else -> BorderSlate
-            },
+            width = borderWidth,
+            color = borderColor,
         ),
     ) {
         Row(
@@ -113,19 +166,33 @@ fun SharedFileCard(
             Surface(
                 modifier = Modifier.size(40.dp),
                 shape = RoundedCornerShape(12.dp),
-                color = if (isMarked) ElectricBlue.copy(alpha = 0.22f) else baseTint.copy(alpha = 0.14f),
+                color = iconContainerColor,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = when {
-                            isMarked -> Icons.Rounded.CheckCircle
-                            inSelectionMode -> Icons.Rounded.RadioButtonUnchecked
-                            else -> fileIconForMime(item.mimeType)
+                    val badgeMode = when {
+                        isMarked -> 2
+                        inSelectionMode -> 1
+                        else -> 0
+                    }
+                    AnimatedContent(
+                        targetState = badgeMode,
+                        transitionSpec = {
+                            (scaleIn(initialScale = 0.78f, animationSpec = tween(160)) + fadeIn(tween(160))) togetherWith
+                                (scaleOut(targetScale = 0.78f, animationSpec = tween(120)) + fadeOut(tween(120)))
                         },
-                        contentDescription = if (isMarked) "Marked" else null,
-                        tint = if (isMarked) ElectricBlue else baseTint,
-                        modifier = Modifier.size(20.dp),
-                    )
+                        label = "file_badge_anim",
+                    ) { mode ->
+                        Icon(
+                            imageVector = when (mode) {
+                                2 -> Icons.Rounded.CheckCircle
+                                1 -> Icons.Rounded.RadioButtonUnchecked
+                                else -> fileIconForMime(item.mimeType)
+                            },
+                            contentDescription = if (mode == 2) "Marked" else null,
+                            tint = if (mode == 2) ElectricBlue else baseTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 

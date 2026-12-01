@@ -245,8 +245,9 @@
     toast.textContent = message;
     els.toastContainer.appendChild(toast);
     setTimeout(() => {
-      toast.remove();
-    }, 3200);
+      toast.classList.add("toast-out");
+      setTimeout(() => toast.remove(), 220);
+    }, 2950);
   }
 
   function setGlobalError(msg) {
@@ -473,10 +474,13 @@
     els.filesEmpty.classList.add("hidden");
     const frag = document.createDocumentFragment();
 
-    for (const file of filtered) {
+    filtered.forEach((file, idx) => {
       const isSelected = state.selectedFileIds.has(file.id);
       const card = document.createElement("div");
       card.className = isSelected ? "item-card selected" : "item-card";
+      if (idx < 8) {
+        card.style.animationDelay = `${idx * 24}ms`;
+      }
 
       const row = document.createElement("div");
       row.className = "file-row";
@@ -553,7 +557,7 @@
       row.append(checkLabel, typeBox, info, actions);
       card.appendChild(row);
       frag.appendChild(card);
-    }
+    });
 
     els.filesList.replaceChildren(frag);
   }
@@ -617,10 +621,13 @@
     els.textsEmpty.classList.add("hidden");
     const frag = document.createDocumentFragment();
 
-    for (const item of state.texts) {
+    state.texts.forEach((item, idx) => {
       const content = item.content || "";
       const card = document.createElement("div");
       card.className = "item-card";
+      if (idx < 6) {
+        card.style.animationDelay = `${idx * 24}ms`;
+      }
 
       const body = document.createElement("div");
       body.className = "text-snippet-body";
@@ -679,7 +686,7 @@
         card.append(body, footer);
       }
       frag.appendChild(card);
-    }
+    });
 
     els.textsList.replaceChildren(frag);
   }
@@ -1459,7 +1466,12 @@
       }
     });
 
-    els.refreshBtn.addEventListener("click", fetchAllData);
+    els.refreshBtn.addEventListener("click", () => {
+      els.refreshBtn.classList.remove("is-spinning");
+      void els.refreshBtn.offsetWidth;
+      els.refreshBtn.classList.add("is-spinning");
+      fetchAllData();
+    });
 
     els.uploadBtn.addEventListener("click", (e) => {
       e.stopPropagation();
