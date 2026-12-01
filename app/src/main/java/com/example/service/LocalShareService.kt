@@ -23,6 +23,7 @@ class LocalShareService : Service() {
         const val ACTION_START = "com.example.action.START_SERVER"
         const val ACTION_STOP = "com.example.action.STOP_SERVER"
         const val EXTRA_URL = "extra_url"
+        const val EXTRA_GENERATION = "extra_generation"
         private const val CHANNEL_ID = "localshare_server_channel"
         private const val NOTIFICATION_ID = 1042
         private const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
@@ -31,6 +32,7 @@ class LocalShareService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isForegroundActive = false
+    private var currentGeneration: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -53,6 +55,10 @@ class LocalShareService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
+                val generation = intent?.getLongExtra(EXTRA_GENERATION, 0L) ?: 0L
+                if (generation > 0L) {
+                    currentGeneration = generation
+                }
                 val url = intent?.getStringExtra(EXTRA_URL) ?: "LocalShare Server Running"
                 val notification = buildNotification(url)
                 try {
@@ -76,7 +82,7 @@ class LocalShareService : Service() {
     override fun onDestroy() {
         isForegroundActive = false
         releaseLocks()
-        (application as? LocalShareApplication)?.serverManager?.onServiceDestroyed()
+        (application as? LocalShareApplication)?.serverManager?.onServiceDestroyed(currentGeneration)
         super.onDestroy()
     }
 

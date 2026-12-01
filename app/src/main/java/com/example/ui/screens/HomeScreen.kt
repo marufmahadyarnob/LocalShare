@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -8,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -63,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -76,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.ClientSessionInfo
 import com.example.domain.model.FileOrigin
+import com.example.domain.model.NetworkMode
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.PendingUploadItem
 import com.example.domain.model.ServerState
@@ -84,6 +89,8 @@ import com.example.domain.model.SharedFileItem
 import com.example.domain.model.SharedTextItem
 import com.example.domain.model.TransferRecord
 import com.example.domain.model.WifiConnectionStatus
+import com.example.network.HotspotDetectionStatus
+import com.example.network.HotspotNetworkState
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.HomeRecentSection
 import com.example.ui.components.TransferProgressSection
@@ -105,6 +112,11 @@ fun HomeScreen(
     serverState: ServerState,
     networkSnapshot: NetworkSnapshot,
     qrBitmap: ImageBitmap?,
+    networkMode: NetworkMode = NetworkMode.WIFI,
+    hotspotState: HotspotNetworkState = HotspotNetworkState(),
+    hotspotSharingUrl: String? = null,
+    hotspotQrBitmap: ImageBitmap? = null,
+    onRefreshHotspot: () -> Unit = {},
     files: List<SharedFileItem>,
     texts: List<SharedTextItem>,
     pendingUploads: List<PendingUploadItem>,
@@ -294,15 +306,32 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 item {
+                    val isHotspotMode = networkMode == NetworkMode.HOTSPOT
+                    val useRunningHotspotServer = isHotspotMode &&
+                        serverState.isActiveOrPrepared &&
+                        !serverState.accessUrl.isNullOrBlank()
+                    val activeAccessUrl = when {
+                        !isHotspotMode || useRunningHotspotServer -> serverState.accessUrl
+                        else -> hotspotSharingUrl
+                    }
+                    val activeHasQr = when {
+                        !isHotspotMode || useRunningHotspotServer ->
+                            !serverState.qrPayload.isNullOrBlank() && qrBitmap != null
+                        else -> !hotspotSharingUrl.isNullOrBlank() && hotspotQrBitmap != null
+                    }
                     CompactServerControlBar(
                         serverState = serverState,
                         networkSnapshot = networkSnapshot,
-                        hasActiveQr = !serverState.qrPayload.isNullOrBlank() && qrBitmap != null,
+                        networkMode = networkMode,
+                        hotspotState = hotspotState,
+                        activeAccessUrl = activeAccessUrl,
+                        hasActiveQr = activeHasQr,
                         onStart = onStartServer,
                         onStop = onStopServer,
+                        onRefreshHotspot = onRefreshHotspot,
                         onOpenQr = onOpenQrFullscreen,
                         onCopyUrl = {
-                            serverState.accessUrl?.let { url ->
+                            activeAccessUrl?.let { url ->
                                 clipboardManager.setText(AnnotatedString(url))
                                 onUrlCopied()
                             }
@@ -385,16 +414,22 @@ fun HomeScreen(
 private fun CompactServerControlBar(
     serverState: ServerState,
     networkSnapshot: NetworkSnapshot,
+    networkMode: NetworkMode,
+    hotspotState: HotspotNetworkState,
+    activeAccessUrl: String?,
     hasActiveQr: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onRefreshHotspot: () -> Unit,
     onOpenQr: () -> Unit,
     onCopyUrl: () -> Unit,
     onDismissError: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val isHotspotMode = networkMode == NetworkMode.HOTSPOT
     val isRunning = serverState.isActiveOrPrepared
     val isStarting = serverState.status == ServerStatus.STARTING || serverState.isLoading
-    val hasUrl = !serverState.accessUrl.isNullOrBlank()
+    val hasUrl = !activeAccessUrl.isNullOrBlank()
 
     var recentlyCopied by remember { mutableStateOf(false) }
     LaunchedEffect(recentlyCopied) {
@@ -419,12 +454,23 @@ private fun CompactServerControlBar(
         ServerStatus.STOPPED, ServerStatus.ERROR -> "Server Off"
     }
 
-    val urlDisplayText = when {
-        hasUrl -> serverState.accessUrl!!
-        isStarting -> "Starting server..."
-        networkSnapshot.status == WifiConnectionStatus.AIRPLANE_MODE -> "Airplane mode enabled"
-        !networkSnapshot.isReadyForLan -> "Connect to Wi-Fi to share"
-        else -> "http://${networkSnapshot.ipv4Address}:${serverState.port}/"
+    val urlDisplayText = if (isHotspotMode) {
+        when {
+            hasUrl -> activeAccessUrl!!
+            hotspotState.status == HotspotDetectionStatus.STARTING -> "Waiting for Hotspot IP..."
+            hotspotState.status == HotspotDetectionStatus.IP_UNAVAILABLE -> "Hotspot IP not detected"
+            hotspotState.status == HotspotDetectionStatus.AIRPLANE_MODE -> "Airplane mode enabled"
+            hotspotState.status == HotspotDetectionStatus.ERROR -> "Hotspot detection failed"
+            else -> "Enable Mobile Hotspot to share"
+        }
+    } else {
+        when {
+            hasUrl -> activeAccessUrl!!
+            isStarting -> "Starting server..."
+            networkSnapshot.status == WifiConnectionStatus.AIRPLANE_MODE -> "Airplane mode enabled"
+            !networkSnapshot.isReadyForLan -> "Connect to Wi-Fi to share"
+            else -> "http://${networkSnapshot.ipv4Address}:${serverState.port}/"
+        }
     }
 
     Surface(
@@ -437,7 +483,11 @@ private fun CompactServerControlBar(
         color = MidnightSurface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isRunning) SuccessGreen.copy(alpha = 0.40f) else BorderSlate,
+            color = when {
+                isRunning -> SuccessGreen.copy(alpha = 0.40f)
+                isHotspotMode && hotspotState.isReadyForHotspot -> ElectricBlue.copy(alpha = 0.40f)
+                else -> BorderSlate
+            },
         ),
     ) {
         Column(
@@ -568,6 +618,14 @@ private fun CompactServerControlBar(
                 }
             }
 
+            if (isHotspotMode && !hotspotState.isReadyForHotspot) {
+                HotspotCompactStatusRow(
+                    hotspotState = hotspotState,
+                    onOpenHotspotSettings = { openSystemHotspotSettings(context) },
+                    onRefreshHotspot = onRefreshHotspot,
+                )
+            }
+
             AnimatedVisibility(visible = !serverState.portFallbackNotice.isNullOrBlank()) {
                 Text(
                     text = serverState.portFallbackNotice.orEmpty(),
@@ -585,6 +643,92 @@ private fun CompactServerControlBar(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HotspotCompactStatusRow(
+    hotspotState: HotspotNetworkState,
+    onOpenHotspotSettings: () -> Unit,
+    onRefreshHotspot: () -> Unit,
+) {
+    val (statusText, statusColor) = when (hotspotState.status) {
+        HotspotDetectionStatus.INACTIVE -> "Hotspot is not active" to SecondaryText
+        HotspotDetectionStatus.STARTING -> "Starting Hotspot..." to WarningAmber
+        HotspotDetectionStatus.IP_UNAVAILABLE -> "Hotspot IP not detected" to ErrorRed
+        HotspotDetectionStatus.AIRPLANE_MODE -> "Airplane mode enabled" to ErrorRed
+        HotspotDetectionStatus.ERROR -> "Hotspot detection error" to ErrorRed
+        HotspotDetectionStatus.DETECTED -> return
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hotspot_details_panel"),
+        shape = RoundedCornerShape(14.dp),
+        color = MidnightBackground,
+        border = BorderStroke(1.dp, BorderSlate),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = statusColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("hotspot_detection_status_text"),
+            )
+            IconButton(
+                onClick = onRefreshHotspot,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("retry_hotspot_detection_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh Hotspot",
+                    tint = ElectricBlue,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = onOpenHotspotSettings,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("open_hotspot_settings_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WifiTethering,
+                    contentDescription = "Hotspot Settings",
+                    tint = PrimaryText,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun openSystemHotspotSettings(context: Context) {
+    val candidates = listOf(
+        Intent(Settings.ACTION_WIRELESS_SETTINGS),
+        Intent(Settings.ACTION_WIFI_SETTINGS),
+        Intent(Settings.ACTION_SETTINGS),
+    )
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val started = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (started) break
     }
 }
 

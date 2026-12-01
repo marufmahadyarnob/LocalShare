@@ -130,6 +130,11 @@ data class ClientSessionInfo(
     val requestCount: Long,
 )
 
+enum class NetworkMode {
+    WIFI,
+    HOTSPOT,
+}
+
 data class AppSettings(
     val port: Int = 8080,
     val deviceName: String = defaultDeviceName(),
@@ -139,6 +144,7 @@ data class AppSettings(
     val customSessionToken: String = "",
     val sessionTimeoutMinutes: Int = 60,
     val keepScreenAwake: Boolean = false,
+    val networkMode: NetworkMode = NetworkMode.WIFI,
 ) {
     val maxUploadBytes: Long
         get() = maxUploadMb.toLong().coerceIn(10L, 4096L) * 1024L * 1024L

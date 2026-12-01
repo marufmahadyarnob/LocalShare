@@ -328,8 +328,14 @@ class SessionManager {
             }
     }
 
-    private fun normalizeIp(rawIp: String): String =
-        rawIp.trim().removePrefix("::ffff:").substringBefore('%')
+    private fun normalizeIp(rawIp: String): String {
+        val trimmed = rawIp.trim().substringBefore('%')
+        return if (trimmed.startsWith("::ffff:", ignoreCase = true)) {
+            trimmed.substring(7)
+        } else {
+            trimmed
+        }
+    }
 
     private fun ipsMatch(sessionIp: String, requestIp: String): Boolean =
         normalizeIp(sessionIp) == normalizeIp(requestIp)

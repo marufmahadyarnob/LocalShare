@@ -694,23 +694,10 @@ class LocalShareHttpServer(
         } else null
 
         return try {
-            var start = 0L
-            var end = (totalSize - 1L).coerceAtLeast(0L)
-            var isPartial = false
-
-            if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=") && totalSize > 0L) {
-                val spec = rangeHeader.removePrefix("bytes=").substringBefore(',')
-                val parts = spec.split('-')
-                val reqStart = parts.getOrNull(0)?.toLongOrNull()
-                val reqEnd = parts.getOrNull(1)?.toLongOrNull()
-                if (reqStart != null) {
-                    start = reqStart.coerceIn(0L, end)
-                    if (reqEnd != null && reqEnd >= start) {
-                        end = reqEnd.coerceAtMost(totalSize - 1L)
-                    }
-                    isPartial = true
-                }
-            }
+            val rangeSpec = parseByteRange(rangeHeader, totalSize)
+            val start = rangeSpec.start
+            val end = rangeSpec.end
+            val isPartial = rangeSpec.isPartial
 
             if (start > 0L) {
                 skipFully(stream, start)
@@ -857,32 +844,75 @@ class LocalShareHttpServer(
     }
 
     private fun isAllowedRequestOrigin(session: IHTTPSession): Boolean {
-        val secFetchSite = session.headers["sec-fetch-site"]?.trim()?.lowercase()
-        if (secFetchSite == "cross-site") {
-            return false
+        return isAllowedOriginHeaders(
+            secFetchSite = session.headers["sec-fetch-site"],
+            originHeader = session.headers["origin"],
+            hostHeader = session.headers["host"],
+            listeningPort = listeningPort,
+        )
+    }
+
+    data class ByteRangeSpec(
+        val start: Long,
+        val end: Long,
+        val isPartial: Boolean,
+    )
+
+    companion object {
+        fun parseByteRange(rangeHeader: String?, totalSize: Long): ByteRangeSpec {
+            var start = 0L
+            var end = (totalSize - 1L).coerceAtLeast(0L)
+            var isPartial = false
+
+            if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=") && totalSize > 0L) {
+                val spec = rangeHeader.removePrefix("bytes=").substringBefore(',')
+                val parts = spec.split('-')
+                val reqStart = parts.getOrNull(0)?.toLongOrNull()
+                val reqEnd = parts.getOrNull(1)?.toLongOrNull()
+                if (reqStart != null) {
+                    start = reqStart.coerceIn(0L, end)
+                    if (reqEnd != null && reqEnd >= start) {
+                        end = reqEnd.coerceAtMost(totalSize - 1L)
+                    }
+                    isPartial = true
+                }
+            }
+            return ByteRangeSpec(start = start, end = end, isPartial = isPartial)
         }
-        val originHeader = session.headers["origin"]?.trim()
-        if (!originHeader.isNullOrEmpty()) {
-            if (originHeader.equals("null", ignoreCase = true)) {
+
+        fun isAllowedOriginHeaders(
+            secFetchSite: String?,
+            originHeader: String?,
+            hostHeader: String?,
+            listeningPort: Int,
+        ): Boolean {
+            val normalizedFetchSite = secFetchSite?.trim()?.lowercase()
+            if (normalizedFetchSite == "cross-site") {
                 return false
             }
-            val originUri = runCatching { URI(originHeader) }.getOrNull() ?: return false
-            val originHost = originUri.host?.trim('[', ']')?.lowercase() ?: return false
-            val originPort = if (originUri.port > 0) originUri.port else if (originUri.scheme == "https") 443 else 80
-
-            val hostHeader = session.headers["host"]?.trim()
-            if (!hostHeader.isNullOrEmpty()) {
-                val parsedHost = runCatching { URI("http://$hostHeader") }.getOrNull() ?: return false
-                val expectedHost = parsedHost.host?.trim('[', ']')?.lowercase() ?: return false
-                val expectedPort = if (parsedHost.port > 0) parsedHost.port else listeningPort
-                if (originHost != expectedHost || originPort != expectedPort) {
+            val normalizedOrigin = originHeader?.trim()
+            if (!normalizedOrigin.isNullOrEmpty()) {
+                if (normalizedOrigin.equals("null", ignoreCase = true)) {
                     return false
                 }
-            } else if (originPort != listeningPort) {
-                return false
+                val originUri = runCatching { URI(normalizedOrigin) }.getOrNull() ?: return false
+                val originHost = originUri.host?.trim('[', ']')?.lowercase() ?: return false
+                val originPort = if (originUri.port > 0) originUri.port else if (originUri.scheme == "https") 443 else 80
+
+                val normalizedHost = hostHeader?.trim()
+                if (!normalizedHost.isNullOrEmpty()) {
+                    val parsedHost = runCatching { URI("http://$normalizedHost") }.getOrNull() ?: return false
+                    val expectedHost = parsedHost.host?.trim('[', ']')?.lowercase() ?: return false
+                    val expectedPort = if (parsedHost.port > 0) parsedHost.port else listeningPort
+                    if (originHost != expectedHost || originPort != expectedPort) {
+                        return false
+                    }
+                } else if (originPort != listeningPort) {
+                    return false
+                }
             }
+            return true
         }
-        return true
     }
 
     private fun jsonOk(

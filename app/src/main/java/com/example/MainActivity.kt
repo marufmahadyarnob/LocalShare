@@ -34,6 +34,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.domain.model.NetworkMode
+import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.FilesFilter
 import com.example.ui.screens.FilesScreen
@@ -55,6 +57,7 @@ private object Routes {
     const val TEXT = "text"
     const val SETTINGS = "settings"
     const val DEVICES = "devices"
+    const val ABOUT = "about"
 }
 
 private data class SharePayload(
@@ -132,7 +135,10 @@ private fun LocalShareRoot(
 
     val serverState by viewModel.serverState.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
+    val hotspotState by viewModel.hotspotState.collectAsStateWithLifecycle()
+    val hotspotSharingUrl by viewModel.hotspotSharingUrl.collectAsStateWithLifecycle()
     val qrBitmap by viewModel.qrBitmap.collectAsStateWithLifecycle()
+    val hotspotQrBitmap by viewModel.hotspotQrBitmap.collectAsStateWithLifecycle()
     val files by viewModel.files.collectAsStateWithLifecycle()
     val pendingUploads by viewModel.pendingUploads.collectAsStateWithLifecycle()
     val texts by viewModel.texts.collectAsStateWithLifecycle()
@@ -204,6 +210,11 @@ private fun LocalShareRoot(
                 serverState = serverState,
                 networkSnapshot = networkState,
                 qrBitmap = qrBitmap,
+                networkMode = settings.networkMode,
+                hotspotState = hotspotState,
+                hotspotSharingUrl = hotspotSharingUrl,
+                hotspotQrBitmap = hotspotQrBitmap,
+                onRefreshHotspot = viewModel::refreshHotspotDetection,
                 files = files,
                 texts = texts,
                 pendingUploads = pendingUploads,
@@ -322,6 +333,9 @@ private fun LocalShareRoot(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 settings = settings,
+                hotspotState = hotspotState,
+                onUpdateNetworkMode = viewModel::updateNetworkMode,
+                onRefreshHotspot = viewModel::refreshHotspotDetection,
                 onUpdatePort = viewModel::updatePort,
                 onUpdateDeviceName = viewModel::updateDeviceName,
                 onUpdateMaxUploadMb = viewModel::updateMaxUploadMb,
@@ -331,6 +345,13 @@ private fun LocalShareRoot(
                 onUpdateSessionTimeout = viewModel::updateSessionTimeout,
                 onUpdateKeepScreenAwake = viewModel::updateKeepScreenAwake,
                 onClearTemporaryFiles = viewModel::clearTemporaryFiles,
+                onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.ABOUT) {
+            AboutScreen(
                 onBack = { navController.popBackStack() },
             )
         }
@@ -340,7 +361,7 @@ private fun LocalShareRoot(
                 sessions = sessions,
                 blockedIps = blockedIps,
                 deviceNames = deviceNames,
-                isHotspot = networkState.isHotspotOrPrivate,
+                isHotspot = settings.networkMode == NetworkMode.HOTSPOT || networkState.isHotspotOrPrivate,
                 onRenameDevice = viewModel::renameDevice,
                 onDisconnectDevice = viewModel::disconnectDevice,
                 onBlockIp = viewModel::blockDeviceIp,
@@ -351,11 +372,18 @@ private fun LocalShareRoot(
     }
 
     if (showQrFullscreen) {
+        val isHotspotMode = settings.networkMode == NetworkMode.HOTSPOT
+        val useRunningHotspotServer = isHotspotMode &&
+            serverState.isActiveOrPrepared &&
+            !serverState.accessUrl.isNullOrBlank()
+        val activeQrBitmap = if (!isHotspotMode || useRunningHotspotServer) qrBitmap else hotspotQrBitmap
+        val activeQrData = if (!isHotspotMode || useRunningHotspotServer) serverState.qrPayload else hotspotSharingUrl
+        val activeCopyUrl = if (!isHotspotMode || useRunningHotspotServer) serverState.accessUrl else hotspotSharingUrl
         QrFullscreenDialog(
-            qrBitmap = qrBitmap,
-            qrData = serverState.qrPayload,
+            qrBitmap = activeQrBitmap,
+            qrData = activeQrData,
             onCopyUrl = {
-                serverState.accessUrl?.let { url ->
+                activeCopyUrl?.let { url ->
                     clipboardManager.setText(AnnotatedString(url))
                     Toast.makeText(context, "Access URL copied", Toast.LENGTH_SHORT).show()
                 }

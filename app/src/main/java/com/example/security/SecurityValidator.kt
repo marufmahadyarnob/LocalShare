@@ -62,7 +62,12 @@ object SecurityValidator {
      */
     fun isLocalNetworkIp(rawIp: String?): Boolean {
         if (rawIp.isNullOrBlank()) return false
-        val cleaned = rawIp.trim().removePrefix("::ffff:").substringBefore('%')
+        val trimmed = rawIp.trim().substringBefore('%')
+        val cleaned = if (trimmed.startsWith("::ffff:", ignoreCase = true)) {
+            trimmed.substring(7)
+        } else {
+            trimmed
+        }
         if (cleaned == "127.0.0.1" || cleaned == "::1" || cleaned == "0:0:0:0:0:0:0:1") {
             return true
         }
@@ -85,6 +90,12 @@ object SecurityValidator {
                 if (b0 == 169 && b1 == 254) return true
                 // Carrier-grade NAT / local hotspot ranges 100.64.0.0/10 sometimes used by tethering
                 if (b0 == 100 && b1 in 64..127) return true
+            } else {
+                // RFC 4193 Unique Local IPv6 Unicast (fc00::/7) used on local Wi-Fi/Hotspot SLAAC
+                val b = addr.address
+                if (b.size == 16 && (b[0].toInt() and 0xFE) == 0xFC) {
+                    return true
+                }
             }
             false
         } catch (_: Exception) {

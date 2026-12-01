@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import com.example.network.HotspotNetworkDetector
 import com.example.network.NetworkManager
 import com.example.security.SessionManager
 import com.example.server.ServerManager
@@ -12,6 +13,8 @@ import com.example.transfer.TransferManager
 class LocalShareApplication : Application() {
 
     lateinit var networkManager: NetworkManager
+        private set
+    lateinit var hotspotNetworkDetector: HotspotNetworkDetector
         private set
     lateinit var sessionManager: SessionManager
         private set
@@ -29,6 +32,7 @@ class LocalShareApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         networkManager = NetworkManager(this)
+        hotspotNetworkDetector = HotspotNetworkDetector(this)
         sessionManager = SessionManager()
         fileManager = FileManager(this)
         textShareRepository = TextShareRepository()
@@ -37,6 +41,7 @@ class LocalShareApplication : Application() {
         serverManager = ServerManager(
             context = this,
             networkManager = networkManager,
+            hotspotNetworkDetector = hotspotNetworkDetector,
             sessionManager = sessionManager,
             fileManager = fileManager,
             textShareRepository = textShareRepository,

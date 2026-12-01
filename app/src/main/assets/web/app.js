@@ -3,6 +3,7 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const STREAM_DOWNLOAD_LIMIT_BYTES = 40 * 1024 * 1024; // 40 MB client Blob limit; larger uses direct native stream
+  const TEXT_PREVIEW_MAX_BYTES = 512 * 1024; // 512 KB cap for inline text/log/JSON previews
   const MAX_CONCURRENT_UPLOADS = 3;
   const MAX_TEXT_LENGTH = 50000;
   const URL_REGEX = /https?:\/\/[^\s<>"'`]+/gi;
@@ -307,7 +308,16 @@
       state.sessionToken = null;
       setStatus(false);
       showAuthGate("Session expired");
-      throw new Error("Session expired");
+      const authErr = new Error("Session expired");
+      authErr.isAuthError = true;
+      throw authErr;
+    }
+    if (res.status === 403) {
+      const payload = await res.json().catch(() => ({}));
+      const msg = payload.error || "Access denied by host";
+      const forbiddenErr = new Error(msg);
+      forbiddenErr.isForbidden = true;
+      throw forbiddenErr;
     }
     return res;
   }
@@ -407,8 +417,11 @@
         }
       }
     } catch (err) {
-      if (err && err.message !== "Session expired") {
-        setStatus(false);
+      if (err && err.isAuthError) return;
+      setStatus(false);
+      if (err && err.isForbidden) {
+        setGlobalError(err.message);
+      } else {
         setGlobalError("Unable to reach LocalShare host");
       }
     }
@@ -697,7 +710,7 @@
           local.totalBytes = srv.totalBytes || local.totalBytes;
           local.speedBytesPerSec = srv.speedBytesPerSec || 0;
           local.errorMessage = srv.errorMessage;
-        } else if (local.hasSeenOnServer || (nowMs - (local.createdAtMs || 0) > 8000)) {
+        } else if (local.hasSeenOnServer || (nowMs - (local.createdAtMs || 0) > 15000)) {
           state.localTransfers.delete(localId);
           state.dismissedTransferIds.add(localId);
           continue;
@@ -836,8 +849,12 @@
     }
   }
 
-  function enqueueUpload(file, existingId = null) {
-    const transferId = existingId || generateId();
+  function enqueueUpload(file, replaceId = null) {
+    if (replaceId) {
+      state.localTransfers.delete(replaceId);
+      state.dismissedTransferIds.add(replaceId);
+    }
+    const transferId = generateId();
     const record = {
       id: transferId,
       fileName: file.name,
@@ -968,8 +985,12 @@
     xhr.send(file);
   }
 
-  async function startDownload(file, existingId = null) {
-    const transferId = existingId || generateId();
+  async function startDownload(file, replaceId = null) {
+    if (replaceId) {
+      state.localTransfers.delete(replaceId);
+      state.dismissedTransferIds.add(replaceId);
+    }
+    const transferId = generateId();
     const baseUrl = `/api/files/${encodeURIComponent(file.id)}/download`;
     const url = withTokenParam(withQueryParam(baseUrl, "transferId", transferId));
     const canStreamToBlob = typeof ReadableStream !== "undefined" &&
@@ -1085,11 +1106,16 @@
     }
   }
 
-  function startArchiveDownload(fileList, label) {
+  function startArchiveDownload(fileList, label, replaceId = null) {
     if (!fileList || fileList.length === 0) return;
     if (fileList.length === 1) {
-      startDownload(fileList[0]);
+      startDownload(fileList[0], replaceId);
       return;
+    }
+
+    if (replaceId) {
+      state.localTransfers.delete(replaceId);
+      state.dismissedTransferIds.add(replaceId);
     }
 
     const transferId = generateId();
@@ -1111,7 +1137,7 @@
       errorMessage: null,
       trackFromServer: true,
       createdAtMs: Date.now(),
-      retryFn: () => startArchiveDownload(fileList, label),
+      retryFn: () => startArchiveDownload(fileList, label, transferId),
     };
     state.localTransfers.set(transferId, record);
     renderTransfers();
@@ -1131,18 +1157,21 @@
 
   async function cancelTransfer(tr) {
     tr.cancelled = true;
+    tr.status = "CANCELLED";
+    tr.speedBytesPerSec = 0;
+    renderTransfers();
+    try {
+      await Promise.race([
+        apiFetch(`/api/transfers/${encodeURIComponent(tr.id)}/cancel`, { method: "POST" }),
+        new Promise((resolve) => setTimeout(resolve, 250)),
+      ]);
+    } catch (_) {}
     if (tr.xhr) {
       tr.xhr.abort();
     }
     if (tr.abortController) {
       tr.abortController.abort();
     }
-    try {
-      await apiFetch(`/api/transfers/${encodeURIComponent(tr.id)}/cancel`, { method: "POST" });
-    } catch (_) {}
-    tr.status = "CANCELLED";
-    tr.speedBytesPerSec = 0;
-    renderTransfers();
   }
 
   async function deleteFile(file) {
@@ -1308,20 +1337,31 @@
       return;
     }
 
-    // Text / CSV / JSON / YAML safe rendering via textContent
+    // Text / CSV / JSON / YAML safe rendering via textContent (bounded for large files)
     const loading = document.createElement("div");
     loading.className = "muted";
     loading.textContent = "Loading preview...";
     els.previewBody.appendChild(loading);
 
+    const isTruncated = (Number(file.sizeBytes) || 0) > TEXT_PREVIEW_MAX_BYTES;
     try {
-      const res = await apiFetch(previewUrl);
+      const fetchOpts = isTruncated
+        ? { headers: { Range: `bytes=0-${TEXT_PREVIEW_MAX_BYTES - 1}` } }
+        : {};
+      const res = await apiFetch(previewUrl, fetchOpts);
       if (!res.ok) throw new Error("Preview unavailable");
       const text = await res.text();
       const pre = document.createElement("pre");
       pre.className = "preview-pre";
       pre.textContent = text;
-      els.previewBody.replaceChildren(pre);
+      if (isTruncated) {
+        const notice = document.createElement("div");
+        notice.className = "muted";
+        notice.textContent = `Showing first ${formatBytes(TEXT_PREVIEW_MAX_BYTES)} of ${formatBytes(file.sizeBytes)} — download for full file`;
+        els.previewBody.replaceChildren(notice, pre);
+      } else {
+        els.previewBody.replaceChildren(pre);
+      }
     } catch (err) {
       showPreviewFallback(err.message || "Preview unavailable", file);
     }
@@ -1386,10 +1426,22 @@
         startPolling();
         return;
       }
+      if (res.status === 401) {
+        setStatus(false);
+        showAuthGate();
+        return;
+      }
+      if (res.status === 403) {
+        const err = await res.json().catch(() => ({}));
+        setStatus(false);
+        setGlobalError(err.error || "Access denied by host");
+        return;
+      }
     } catch (_) {}
 
     setStatus(false);
-    showAuthGate();
+    setGlobalError("Unable to reach LocalShare host — tap Refresh once server is active");
+    startPolling();
   }
 
   function bindEvents() {

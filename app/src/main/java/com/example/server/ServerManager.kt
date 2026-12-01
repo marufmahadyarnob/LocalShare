@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.example.domain.model.AppSettings
+import com.example.domain.model.NetworkMode
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ServerState
 import com.example.domain.model.ServerStatus
-import com.example.domain.model.WifiConnectionStatus
+import com.example.network.HotspotNetworkDetector
+import com.example.network.HotspotNetworkState
 import com.example.network.NetworkManager
 import com.example.security.SecurityValidator
 import com.example.security.SessionManager
@@ -25,16 +27,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.net.BindException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class ServerManager(
     private val context: Context,
     private val networkManager: NetworkManager,
+    private val hotspotNetworkDetector: HotspotNetworkDetector,
     private val sessionManager: SessionManager,
     private val fileManager: FileManager,
     private val textShareRepository: TextShareRepository,
@@ -50,6 +55,9 @@ class ServerManager(
     val serverState: StateFlow<ServerState> = _serverState.asStateFlow()
 
     private val stopRequested = AtomicBoolean(false)
+    private val restartQueued = AtomicBoolean(false)
+    private val serviceGenerationCounter = AtomicLong(0L)
+    private val expectedServiceGeneration = AtomicLong(0L)
 
     @Volatile
     private var maintenanceJob: Job? = null
@@ -67,7 +75,13 @@ class ServerManager(
     private var lastObservedInterface: String? = null
 
     @Volatile
+    private var lastObservedDisplayUrl: String? = null
+
+    @Volatile
     private var initialized = false
+
+    @Volatile
+    private var settingsObserved = false
 
     @Synchronized
     fun initialize() {
@@ -77,45 +91,118 @@ class ServerManager(
 
         scope.launch {
             settingsRepository.settings.collect { newSettings ->
-                val portChanged = currentSettings.port != newSettings.port
-                val tokenModeChanged = currentSettings.requireSessionToken != newSettings.requireSessionToken
-                val customTokenChanged = currentSettings.customSessionToken != newSettings.customSessionToken
-                currentSettings = newSettings
-                sessionManager.updateTimeoutMinutes(newSettings.sessionTimeoutMinutes)
-
-                if (_serverState.value.status == ServerStatus.RUNNING) {
-                    when {
-                        portChanged -> restartServer()
-                        tokenModeChanged && newSettings.requireSessionToken -> restartServer()
-                        customTokenChanged && newSettings.requireSessionToken -> restartServer()
-                        tokenModeChanged -> updateRunningEndpoint(_serverState.value.ipAddress)
-                    }
-                } else if (_serverState.value.status == ServerStatus.STOPPED) {
-                    _serverState.value = _serverState.value.copy(
-                        port = newSettings.port,
-                        isLoading = false,
-                    )
+                scope.launch(lifecycleDispatcher) {
+                    handleSettingsChange(newSettings)
                 }
             }
         }
 
         scope.launch {
             networkManager.networkState.collect { snapshot ->
-                handleNetworkChange(snapshot)
+                scope.launch(lifecycleDispatcher) {
+                    handleWifiNetworkChange(snapshot)
+                }
+            }
+        }
+
+        scope.launch {
+            hotspotNetworkDetector.hotspotState.collect { hotspot ->
+                scope.launch(lifecycleDispatcher) {
+                    handleHotspotNetworkChange(hotspot)
+                }
             }
         }
     }
 
-    private fun handleNetworkChange(snapshot: NetworkSnapshot) {
+    private suspend fun handleSettingsChange(newSettings: AppSettings) {
+        val prevSettings = currentSettings
+        val firstLoad = !settingsObserved
+        settingsObserved = true
+        val portChanged = prevSettings.port != newSettings.port
+        val tokenModeChanged = prevSettings.requireSessionToken != newSettings.requireSessionToken
+        val customTokenChanged = prevSettings.customSessionToken != newSettings.customSessionToken
+        val networkModeChanged = prevSettings.networkMode != newSettings.networkMode
+
+        currentSettings = newSettings
+        sessionManager.updateTimeoutMinutes(newSettings.sessionTimeoutMinutes)
+
+        if (firstLoad || networkModeChanged) {
+            lastObservedIp = null
+            lastObservedInterface = null
+            if (newSettings.networkMode == NetworkMode.HOTSPOT) {
+                hotspotNetworkDetector.startMonitoring()
+            } else {
+                hotspotNetworkDetector.stopMonitoring()
+            }
+        }
+
         val current = _serverState.value
-        if (!snapshot.isReadyForLan) {
+        val isRunningOrStarting =
+            current.status == ServerStatus.RUNNING || current.status == ServerStatus.STARTING
+
+        if (isRunningOrStarting) {
+            when {
+                networkModeChanged -> {
+                    val target = resolveActiveTarget(refreshTarget = true)
+                    if (target.isReady) {
+                        restartServerInternal()
+                    } else {
+                        stopRequested.set(true)
+                        stopInternal(errorReason = null)
+                    }
+                }
+                portChanged -> restartServerInternal()
+                tokenModeChanged && newSettings.requireSessionToken -> restartServerInternal()
+                customTokenChanged && newSettings.requireSessionToken -> restartServerInternal()
+                tokenModeChanged -> updateRunningEndpoint(current.ipAddress)
+            }
+        } else {
+            val target = resolveActiveTarget(refreshTarget = networkModeChanged)
+            if (networkModeChanged) {
+                _serverState.value = ServerState(
+                    status = ServerStatus.STOPPED,
+                    port = newSettings.port,
+                    ipAddress = target.ipv4Address,
+                    isLoading = false,
+                )
+            } else if (current.status == ServerStatus.STOPPED) {
+                _serverState.value = current.copy(
+                    port = newSettings.port,
+                    ipAddress = target.ipv4Address,
+                    isLoading = false,
+                )
+            }
+        }
+    }
+
+    private suspend fun handleWifiNetworkChange(snapshot: NetworkSnapshot) {
+        if (currentSettings.networkMode != NetworkMode.WIFI) return
+        val target = ServerEndpointResolver.resolveTarget(
+            mode = NetworkMode.WIFI,
+            wifiSnapshot = snapshot,
+            hotspotState = hotspotNetworkDetector.hotspotState.value,
+        )
+        handleActiveTargetChange(target)
+    }
+
+    private suspend fun handleHotspotNetworkChange(hotspot: HotspotNetworkState) {
+        if (currentSettings.networkMode != NetworkMode.HOTSPOT) return
+        val target = ServerEndpointResolver.resolveTarget(
+            mode = NetworkMode.HOTSPOT,
+            wifiSnapshot = networkManager.networkState.value,
+            hotspotState = hotspot,
+        )
+        handleActiveTargetChange(target)
+    }
+
+    private suspend fun handleActiveTargetChange(target: ActiveNetworkTarget) {
+        val current = _serverState.value
+        if (!target.isReady) {
             lastObservedIp = null
             lastObservedInterface = null
             if (current.status == ServerStatus.RUNNING || current.status == ServerStatus.STARTING) {
                 stopRequested.set(true)
-                scope.launch(lifecycleDispatcher) {
-                    stopInternal(errorReason = networkUnavailableMessage(snapshot))
-                }
+                stopInternal(errorReason = target.unavailableMessage)
             } else {
                 _serverState.value = current.copy(
                     port = currentSettings.port,
@@ -128,17 +215,21 @@ class ServerManager(
             return
         }
 
-        val newIp = snapshot.ipv4Address
-        val newIface = snapshot.interfaceName
-        val switchedNetwork = (lastObservedIp != null && lastObservedIp != newIp) ||
-            (lastObservedInterface != null && lastObservedInterface != newIface)
+        val newIp = target.ipv4Address
+        val newIface = target.interfaceName
+        val switchedNetwork = ServerEndpointResolver.hasNetworkIdentityChanged(
+            previousIp = lastObservedIp,
+            previousInterface = lastObservedInterface,
+            nextIp = newIp,
+            nextInterface = newIface,
+        )
         lastObservedIp = newIp
         lastObservedInterface = newIface
 
         if (current.status == ServerStatus.RUNNING && httpServer?.isAlive == true) {
             if (switchedNetwork) {
-                // Rebind cleanly on network switch so socket & sessions reflect the new LAN
-                restartServer()
+                // Rebind cleanly on network switch so socket & sessions reflect the active LAN/Hotspot
+                restartServerInternal()
             } else {
                 updateRunningEndpoint(newIp)
             }
@@ -165,35 +256,61 @@ class ServerManager(
         }
     }
 
-    private fun startServerInternal() {
+    private suspend fun startServerInternal() {
         if (stopRequested.get()) {
             stopInternal(errorReason = null)
             return
         }
-        val snapshot = networkManager.updateSnapshot()
-        if (!snapshot.isReadyForLan) {
+
+        if (!settingsObserved) {
+            val loaded = runCatching { settingsRepository.settings.first() }.getOrNull()
+            if (loaded != null) {
+                currentSettings = loaded
+                sessionManager.updateTimeoutMinutes(loaded.sessionTimeoutMinutes)
+            }
+            settingsObserved = true
+        }
+
+        if (currentSettings.networkMode == NetworkMode.HOTSPOT) {
+            hotspotNetworkDetector.startMonitoring()
+        }
+
+        val target = resolveActiveTarget(refreshTarget = true)
+        if (!target.isReady || target.ipv4Address.isNullOrBlank()) {
+            lastObservedIp = null
+            lastObservedInterface = null
             _serverState.value = ServerState(
                 status = ServerStatus.ERROR,
                 port = currentSettings.port,
                 ipAddress = null,
                 accessUrl = null,
                 qrPayload = null,
-                errorMessage = networkUnavailableMessage(snapshot),
+                errorMessage = target.unavailableMessage ?: "Local network unavailable.",
                 isLoading = false,
             )
             return
         }
 
-        if (httpServer?.isAlive == true) {
-            updateRunningEndpoint(snapshot.ipv4Address)
-            return
-        }
+        val ip = target.ipv4Address
+        lastObservedIp = ip
+        lastObservedInterface = target.interfaceName
 
         val desiredPort = if (SecurityValidator.isValidPort(currentSettings.port)) currentSettings.port else 8080
+        val existingServer = httpServer
+        if (existingServer != null) {
+            if (existingServer.isAlive && existingServer.listeningPort == desiredPort) {
+                updateRunningEndpoint(ip)
+                return
+            }
+            // Clean up any stale or differently-configured server before binding
+            httpServer = null
+            runCatching { existingServer.stop() }
+        }
+
         _serverState.value = _serverState.value.copy(
             status = ServerStatus.STARTING,
             port = desiredPort,
-            ipAddress = snapshot.ipv4Address,
+            ipAddress = ip,
             errorMessage = null,
             portFallbackNotice = null,
             isLoading = true,
@@ -217,7 +334,7 @@ class ServerManager(
                 settingsProvider = { currentSettings },
             )
             try {
-                server.start(15_000, false)
+                server.start(30_000, false)
                 if (!server.isAlive || stopRequested.get()) {
                     runCatching { server.stop() }
                     if (stopRequested.get()) break
@@ -232,7 +349,7 @@ class ServerManager(
                 _serverState.value = ServerState(
                     status = ServerStatus.ERROR,
                     port = desiredPort,
-                    ipAddress = snapshot.ipv4Address,
+                    ipAddress = ip,
                     errorMessage = "Network permission denied (${e.message ?: "SecurityException"})",
                     isLoading = false,
                 )
@@ -259,7 +376,7 @@ class ServerManager(
             _serverState.value = ServerState(
                 status = ServerStatus.ERROR,
                 port = desiredPort,
-                ipAddress = snapshot.ipv4Address,
+                ipAddress = ip,
                 errorMessage = "Port $desiredPort unavailable: ${lastError?.message ?: "startup failed"}",
                 isLoading = false,
             )
@@ -271,9 +388,13 @@ class ServerManager(
             timeoutMinutes = currentSettings.sessionTimeoutMinutes,
             customToken = currentSettings.customSessionToken,
         )
-        val ip = snapshot.ipv4Address!!
-        val displayUrl = buildDisplayUrl(ip, boundPort)
-        val publicUrl = buildPublicAccessUrl(ip, boundPort, token, currentSettings.requireSessionToken)
+        val displayUrl = ServerEndpointResolver.buildDisplayUrl(ip, boundPort)
+        val publicUrl = ServerEndpointResolver.buildPublicAccessUrl(
+            ip = ip,
+            port = boundPort,
+            token = token,
+            requireSessionToken = currentSettings.requireSessionToken,
+        )
         val fallbackNote = if (boundPort != desiredPort) {
             "Port $desiredPort busy; using $boundPort"
         } else null
@@ -292,7 +413,10 @@ class ServerManager(
         )
 
         startMaintenanceLoop()
-        startForegroundService(displayUrl)
+        lastObservedDisplayUrl = displayUrl
+        val generation = serviceGenerationCounter.incrementAndGet()
+        expectedServiceGeneration.set(generation)
+        startForegroundService(displayUrl, generation)
     }
 
     fun stopServer() {
@@ -302,7 +426,11 @@ class ServerManager(
         }
     }
 
-    fun onServiceDestroyed() {
+    fun onServiceDestroyed(serviceGeneration: Long = 0L) {
+        val activeGen = expectedServiceGeneration.get()
+        if (serviceGeneration > 0L && serviceGeneration != activeGen) {
+            return
+        }
         val currentStatus = _serverState.value.status
         if (httpServer != null || currentStatus == ServerStatus.RUNNING || currentStatus == ServerStatus.STARTING) {
             stopServer()
@@ -311,9 +439,20 @@ class ServerManager(
 
     fun restartServer() {
         stopRequested.set(false)
+        if (!restartQueued.compareAndSet(false, true)) return
         scope.launch(lifecycleDispatcher) {
-            stopInternal(errorReason = null)
-            stopRequested.set(false)
+            restartQueued.set(false)
+            if (stopRequested.get()) {
+                stopInternal(errorReason = null)
+                return@launch
+            }
+            restartServerInternal()
+        }
+    }
+
+    private suspend fun restartServerInternal() {
+        stopInternal(errorReason = null)
+        if (!stopRequested.get()) {
             startServerInternal()
         }
     }
@@ -328,6 +467,24 @@ class ServerManager(
                 )
             }
         }
+    }
+
+    private fun resolveActiveTarget(refreshTarget: Boolean): ActiveNetworkTarget {
+        val wifiSnapshot = if (refreshTarget && currentSettings.networkMode == NetworkMode.WIFI) {
+            networkManager.updateSnapshot()
+        } else {
+            networkManager.networkState.value
+        }
+        val hotspot = if (refreshTarget && currentSettings.networkMode == NetworkMode.HOTSPOT) {
+            hotspotNetworkDetector.refresh()
+        } else {
+            hotspotNetworkDetector.hotspotState.value
+        }
+        return ServerEndpointResolver.resolveTarget(
+            mode = currentSettings.networkMode,
+            wifiSnapshot = wifiSnapshot,
+            hotspotState = hotspot,
+        )
     }
 
     private fun startMaintenanceLoop() {
@@ -347,6 +504,8 @@ class ServerManager(
     private fun stopInternal(errorReason: String?) {
         maintenanceJob?.cancel()
         maintenanceJob = null
+        lastObservedDisplayUrl = null
+        expectedServiceGeneration.set(0L)
         val serverToStop = httpServer
         httpServer = null
         runCatching { serverToStop?.stop() }
@@ -354,7 +513,7 @@ class ServerManager(
         fileManager.cleanupOrphanedTempFiles()
         stopForegroundService()
 
-        val currentIp = networkManager.networkState.value.ipv4Address
+        val currentIp = resolveActiveTarget(refreshTarget = false).ipv4Address
         _serverState.value = ServerState(
             status = if (errorReason != null) ServerStatus.ERROR else ServerStatus.STOPPED,
             port = currentSettings.port,
@@ -374,42 +533,42 @@ class ServerManager(
         if (newIp.isNullOrBlank()) return
         val token = current.sessionToken ?: sessionManager.currentMasterToken()
         if (currentSettings.requireSessionToken && token.isNullOrBlank()) return
-        val publicUrl = buildPublicAccessUrl(newIp, current.port, token.orEmpty(), currentSettings.requireSessionToken)
-        _serverState.value = current.copy(
-            ipAddress = newIp,
-            accessUrl = publicUrl,
-            qrPayload = publicUrl,
-            sessionToken = if (currentSettings.requireSessionToken) token else null,
+
+        val resolvedSessionToken = if (currentSettings.requireSessionToken) token else null
+        val publicUrl = ServerEndpointResolver.buildPublicAccessUrl(
+            ip = newIp,
+            port = current.port,
+            token = token,
+            requireSessionToken = currentSettings.requireSessionToken,
         )
-        startForegroundService(buildDisplayUrl(newIp, current.port))
-    }
+        val displayUrl = ServerEndpointResolver.buildDisplayUrl(newIp, current.port)
 
-    private fun buildDisplayUrl(ip: String, port: Int): String = "http://$ip:$port/"
+        if (current.ipAddress != newIp ||
+            current.accessUrl != publicUrl ||
+            current.qrPayload != publicUrl ||
+            current.sessionToken != resolvedSessionToken
+        ) {
+            _serverState.value = current.copy(
+                ipAddress = newIp,
+                accessUrl = publicUrl,
+                qrPayload = publicUrl,
+                sessionToken = resolvedSessionToken,
+            )
+        }
 
-    private fun buildPublicAccessUrl(
-        ip: String,
-        port: Int,
-        token: String,
-        requireSessionToken: Boolean,
-    ): String = if (requireSessionToken && token.isNotBlank()) {
-        "http://$ip:$port/?t=$token"
-    } else {
-        "http://$ip:$port/"
-    }
-
-    private fun networkUnavailableMessage(snapshot: NetworkSnapshot): String {
-        return when (snapshot.status) {
-            WifiConnectionStatus.AIRPLANE_MODE -> "Airplane mode enabled. Connect to Wi-Fi."
-            WifiConnectionStatus.DISCONNECTED -> "Wi-Fi disconnected. Connect to a local network."
-            WifiConnectionStatus.UNAVAILABLE -> "Local network unavailable."
-            WifiConnectionStatus.CONNECTED_WIFI -> "Waiting for local IPv4 address."
+        if (lastObservedDisplayUrl != displayUrl) {
+            lastObservedDisplayUrl = displayUrl
+            val generation = expectedServiceGeneration.get().takeIf { it > 0L }
+                ?: serviceGenerationCounter.incrementAndGet().also { expectedServiceGeneration.set(it) }
+            startForegroundService(displayUrl, generation)
         }
     }
 
-    private fun startForegroundService(displayUrl: String) {
+    private fun startForegroundService(displayUrl: String, generation: Long) {
         val intent = Intent(context, LocalShareService::class.java).apply {
             action = LocalShareService.ACTION_START
             putExtra(LocalShareService.EXTRA_URL, displayUrl)
+            putExtra(LocalShareService.EXTRA_GENERATION, generation)
         }
         try {
             ContextCompat.startForegroundService(context, intent)

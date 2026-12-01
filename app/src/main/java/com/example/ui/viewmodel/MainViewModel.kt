@@ -9,6 +9,7 @@ import com.example.LocalShareApplication
 import com.example.domain.model.AppSettings
 import com.example.domain.model.ClientSessionInfo
 import com.example.domain.model.FileOrigin
+import com.example.domain.model.NetworkMode
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.PendingUploadItem
 import com.example.domain.model.ServerState
@@ -16,6 +17,8 @@ import com.example.domain.model.SharedFileItem
 import com.example.domain.model.SharedTextItem
 import com.example.domain.model.TextSender
 import com.example.domain.model.TransferRecord
+import com.example.network.HotspotIpSelector
+import com.example.network.HotspotNetworkState
 import com.example.qr.QrManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +39,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LocalShareApplication
     private val serverManager = app.serverManager
     private val networkManager = app.networkManager
+    private val hotspotNetworkDetector = app.hotspotNetworkDetector
     private val sessionManager = app.sessionManager
     private val fileManager = app.fileManager
     private val textShareRepository = app.textShareRepository
@@ -43,6 +48,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val serverState: StateFlow<ServerState> = serverManager.serverState
     val networkState: StateFlow<NetworkSnapshot> = networkManager.networkState
+    val hotspotState: StateFlow<HotspotNetworkState> = hotspotNetworkDetector.hotspotState
     val files: StateFlow<List<SharedFileItem>> = fileManager.files
     val pendingUploads: StateFlow<List<PendingUploadItem>> = fileManager.pendingUploads
     val texts: StateFlow<List<SharedTextItem>> = textShareRepository.texts
@@ -57,8 +63,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = AppSettings(),
     )
 
+    val hotspotSharingUrl: StateFlow<String?> = combine(
+        hotspotState,
+        settings,
+        serverState,
+    ) { hs, appSettings, srv ->
+        val activePort = if (srv.isActiveOrPrepared) srv.port else appSettings.port
+        HotspotIpSelector.buildSharingUrl(
+            hotspotState = hs,
+            port = activePort,
+            requireSessionToken = appSettings.requireSessionToken,
+            sessionToken = srv.sessionToken,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = null,
+    )
+
     private val _qrBitmap = MutableStateFlow<ImageBitmap?>(null)
     val qrBitmap: StateFlow<ImageBitmap?> = _qrBitmap.asStateFlow()
+
+    private val _hotspotQrBitmap = MutableStateFlow<ImageBitmap?>(null)
+    val hotspotQrBitmap: StateFlow<ImageBitmap?> = _hotspotQrBitmap.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -70,6 +97,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val payload = state.qrPayload
                 _qrBitmap.value = if (!payload.isNullOrBlank()) {
                     QrManager.generateQrBitmap(payload, sizePx = 640)
+                } else {
+                    null
+                }
+            }
+        }
+        viewModelScope.launch {
+            hotspotSharingUrl.collectLatest { url ->
+                _hotspotQrBitmap.value = if (!url.isNullOrBlank()) {
+                    QrManager.generateQrBitmap(url, sizePx = 640)
                 } else {
                     null
                 }
@@ -87,6 +123,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshNetwork() {
         networkManager.updateSnapshot()
+    }
+
+    fun refreshHotspotDetection() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotNetworkDetector.refresh()
+        }
     }
 
     fun addHostFiles(uris: List<Uri>) {
@@ -161,21 +203,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
+        val networkReady = isActiveNetworkReady()
         if (uris.isNotEmpty()) {
             viewModelScope.launch {
                 val count = fileManager.addHostSafUris(uris)
                 if (count > 0) {
                     _toastEvents.tryEmit("Added $count shared file${if (count == 1) "" else "s"}")
                 }
-                if (networkState.value.isReadyForLan && !serverState.value.isActiveOrPrepared) {
+                if (isActiveNetworkReady() && !serverState.value.isActiveOrPrepared) {
                     serverManager.startServer()
                 }
             }
         } else if (!sharedText.isNullOrBlank()) {
             sendHostText(sharedText)
-            if (networkState.value.isReadyForLan && !serverState.value.isActiveOrPrepared) {
+            if (networkReady && !serverState.value.isActiveOrPrepared) {
                 serverManager.startServer()
             }
+        }
+    }
+
+    private fun isActiveNetworkReady(): Boolean {
+        return if (settings.value.networkMode == NetworkMode.HOTSPOT) {
+            hotspotState.value.isReadyForHotspot
+        } else {
+            networkState.value.isReadyForLan
         }
     }
 
@@ -359,6 +410,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateKeepScreenAwake(keepAwake: Boolean) {
         viewModelScope.launch { settingsRepository.updateKeepScreenAwake(keepAwake) }
+    }
+
+    fun updateNetworkMode(mode: NetworkMode) {
+        viewModelScope.launch {
+            settingsRepository.updateNetworkMode(mode)
+            _toastEvents.tryEmit(
+                if (mode == NetworkMode.HOTSPOT) "Switched to Hotspot Mode" else "Switched to Wi-Fi Mode"
+            )
+        }
     }
 
     fun clearTemporaryFiles() {

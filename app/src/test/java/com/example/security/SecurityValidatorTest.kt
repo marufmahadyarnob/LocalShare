@@ -29,6 +29,18 @@ class SecurityValidatorTest {
     }
 
     @Test
+    fun `isLocalNetworkIp allows Android Hotspot client subnets and blocks public IPv6`() {
+        assertTrue(SecurityValidator.isLocalNetworkIp("192.168.43.15"))
+        assertTrue(SecurityValidator.isLocalNetworkIp("192.168.137.22"))
+        assertTrue(SecurityValidator.isLocalNetworkIp("172.20.10.4"))
+        assertTrue(SecurityValidator.isLocalNetworkIp("10.42.0.55"))
+        assertTrue(SecurityValidator.isLocalNetworkIp("::FFFF:192.168.43.15"))
+        assertTrue(SecurityValidator.isLocalNetworkIp("fd12:3456:789a::1"))
+
+        assertFalse(SecurityValidator.isLocalNetworkIp("2001:4860:4860::8888"))
+    }
+
+    @Test
     fun `sanitizeFilename strips path traversal and unsafe characters`() {
         assertEquals("secret.txt", SecurityValidator.sanitizeFilename("../../etc/secret.txt"))
         assertEquals("payload.bin", SecurityValidator.sanitizeFilename("..\\..\\Windows\\payload.bin"))
