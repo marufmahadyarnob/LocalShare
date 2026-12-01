@@ -115,11 +115,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun shareFile(item: SharedFileItem) {
+        val shared = fileManager.shareFiles(listOf(item))
+        if (!shared) {
+            _toastEvents.tryEmit("Unable to share ${item.displayName}")
+        }
+    }
+
+    fun shareFiles(items: List<SharedFileItem>) {
+        if (items.isEmpty()) return
+        val shared = fileManager.shareFiles(items)
+        if (!shared) {
+            _toastEvents.tryEmit("Unable to share selected files")
+        }
+    }
+
+    fun renameFile(id: String, newName: String) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) { fileManager.renameFile(id, newName) }
+            if (updated != null) {
+                _toastEvents.tryEmit("Renamed to ${updated.displayName}")
+            } else {
+                _toastEvents.tryEmit("Unable to rename file")
+            }
+        }
+    }
+
     fun deleteFile(id: String) {
         viewModelScope.launch {
             val removed = withContext(Dispatchers.IO) { fileManager.deleteFile(id) }
             if (removed) {
                 _toastEvents.tryEmit("Removed file")
+            }
+        }
+    }
+
+    fun deleteFiles(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) { fileManager.deleteFiles(ids) }
+            if (deleted > 0) {
+                _toastEvents.tryEmit("Deleted $deleted file${if (deleted == 1) "" else "s"}")
+            }
+        }
+    }
+
+    fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
+        if (uris.isNotEmpty()) {
+            viewModelScope.launch {
+                val count = fileManager.addHostSafUris(uris)
+                if (count > 0) {
+                    _toastEvents.tryEmit("Added $count shared file${if (count == 1) "" else "s"}")
+                }
+                if (networkState.value.isReadyForLan && !serverState.value.isActiveOrPrepared) {
+                    serverManager.startServer()
+                }
+            }
+        } else if (!sharedText.isNullOrBlank()) {
+            sendHostText(sharedText)
+            if (networkState.value.isReadyForLan && !serverState.value.isActiveOrPrepared) {
+                serverManager.startServer()
             }
         }
     }

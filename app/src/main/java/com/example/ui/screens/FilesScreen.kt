@@ -1,12 +1,11 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,26 +26,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HourglassTop
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,7 +45,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,16 +57,15 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -85,7 +73,10 @@ import com.example.domain.model.FileOrigin
 import com.example.domain.model.PendingUploadItem
 import com.example.domain.model.SharedFileItem
 import com.example.domain.model.TransferRecord
+import com.example.ui.components.DeleteMarkedFilesDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.RenameFileDialog
+import com.example.ui.components.SharedFileCard
 import com.example.ui.components.TransferProgressCard
 import com.example.ui.components.formatBytes
 import com.example.ui.theme.BorderSlate
@@ -117,11 +108,15 @@ fun FilesScreen(
     screenTitle: String = "Send",
     onAddFiles: (List<Uri>) -> Unit,
     onOpenFile: (SharedFileItem) -> Unit = {},
+    onShareFile: (SharedFileItem) -> Unit = {},
+    onShareMarkedFiles: (List<SharedFileItem>) -> Unit = {},
     onExportFile: (SharedFileItem, Uri) -> Unit,
     onExportAllFiles: (Uri, FileOrigin?) -> Unit = { _, _ -> },
     onDeleteAllFiles: (FileOrigin?) -> Unit = {},
+    onDeleteMarkedFiles: (Set<String>) -> Unit = {},
     onTogglePinFile: (String) -> Unit = {},
     onToggleArchiveFile: (String) -> Unit = {},
+    onRenameFile: (String, String) -> Unit = { _, _ -> },
     onDeleteFile: (String) -> Unit,
     onApprovePending: (String) -> Unit = {},
     onRejectPending: (String) -> Unit = {},
@@ -134,6 +129,25 @@ fun FilesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var pendingExportItem by remember { mutableStateOf<SharedFileItem?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var showDeleteMarkedConfirm by remember { mutableStateOf(false) }
+    var renamingFile by remember { mutableStateOf<SharedFileItem?>(null) }
+    var markedFileIds by remember { mutableStateOf(emptySet<String>()) }
+
+    LaunchedEffect(files) {
+        val validIds = files.mapTo(HashSet()) { it.id }
+        val pruned = markedFileIds.filterTo(HashSet()) { it in validIds }
+        if (pruned.size != markedFileIds.size) {
+            markedFileIds = pruned
+        }
+    }
+
+    BackHandler(enabled = markedFileIds.isNotEmpty()) {
+        markedFileIds = emptySet()
+    }
+
+    fun toggleMark(id: String) {
+        markedFileIds = if (id in markedFileIds) markedFileIds - id else markedFileIds + id
+    }
 
     val safDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -192,55 +206,97 @@ fun FilesScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = screenTitle,
+                        text = if (markedFileIds.isNotEmpty()) "${markedFileIds.size} marked" else screenTitle,
                         style = MaterialTheme.typography.titleLarge,
                     )
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("files_back_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                        )
+                    if (markedFileIds.isNotEmpty()) {
+                        IconButton(
+                            onClick = { markedFileIds = emptySet() },
+                            modifier = Modifier.testTag("files_clear_marks_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear selection",
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("files_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                            )
+                        }
                     }
                 },
                 actions = {
-                    val scopeFiles = remember(files, bulkOriginFilter) {
-                        files.filter { item ->
-                            !item.isArchived && (bulkOriginFilter == null || item.origin == bulkOriginFilter)
+                    if (markedFileIds.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                val selected = files.filter { it.id in markedFileIds }
+                                onShareMarkedFiles(selected)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("files_share_marked_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share marked files",
+                                tint = ElectricBlue,
+                            )
                         }
-                    }
-                    val hasExportable = scopeFiles.isNotEmpty()
-                    val hasDeletable = scopeFiles.any { !it.isPinned }
+                        IconButton(
+                            onClick = { showDeleteMarkedConfirm = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("files_delete_marked_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete marked files",
+                                tint = ErrorRed,
+                            )
+                        }
+                    } else {
+                        val scopeFiles = remember(files, bulkOriginFilter) {
+                            files.filter { item ->
+                                !item.isArchived && (bulkOriginFilter == null || item.origin == bulkOriginFilter)
+                            }
+                        }
+                        val hasExportable = scopeFiles.isNotEmpty()
+                        val hasDeletable = scopeFiles.any { !it.isPinned }
 
-                    IconButton(
-                        onClick = { saveAllTreeLauncher.launch(null) },
-                        enabled = hasExportable,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("files_download_all_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DownloadForOffline,
-                            contentDescription = "Download all files",
-                            tint = if (hasExportable) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
-                        )
-                    }
-                    IconButton(
-                        onClick = { showDeleteAllConfirm = true },
-                        enabled = hasDeletable,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("files_delete_all_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = "Delete all unpinned files",
-                            tint = if (hasDeletable) ErrorRed else SecondaryText.copy(alpha = 0.4f),
-                        )
+                        IconButton(
+                            onClick = { saveAllTreeLauncher.launch(null) },
+                            enabled = hasExportable,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("files_download_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DownloadForOffline,
+                                contentDescription = "Download all files",
+                                tint = if (hasExportable) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showDeleteAllConfirm = true },
+                            enabled = hasDeletable,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("files_delete_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = "Delete all unpinned files",
+                                tint = if (hasDeletable) ErrorRed else SecondaryText.copy(alpha = 0.4f),
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -433,16 +489,30 @@ fun FilesScreen(
                     }
                 } else {
                     items(filteredFiles, key = { it.id }) { item ->
-                        FileRowCard(
+                        SharedFileCard(
                             item = item,
-                            onOpen = { onOpenFile(item) },
-                            onSave = {
-                                pendingExportItem = item
-                                createDocumentLauncher.launch(item.displayName)
+                            isMarked = item.id in markedFileIds,
+                            inSelectionMode = markedFileIds.isNotEmpty(),
+                            cardTag = "file_item_card",
+                            onCardClick = {
+                                if (markedFileIds.isNotEmpty()) {
+                                    toggleMark(item.id)
+                                } else {
+                                    onOpenFile(item)
+                                }
                             },
+                            onShare = { onShareFile(item) },
+                            onDelete = { onDeleteFile(item.id) },
                             onTogglePin = { onTogglePinFile(item.id) },
                             onToggleArchive = { onToggleArchiveFile(item.id) },
-                            onDelete = { onDeleteFile(item.id) },
+                            onToggleMark = { toggleMark(item.id) },
+                            onRename = { renamingFile = item },
+                            onSave = if (item.origin == FileOrigin.CLIENT_UPLOADED) {
+                                {
+                                    pendingExportItem = item
+                                    createDocumentLauncher.launch(item.displayName)
+                                }
+                            } else null,
                         )
                     }
                 }
@@ -479,6 +549,31 @@ fun FilesScreen(
             },
         )
     }
+
+    if (showDeleteMarkedConfirm && markedFileIds.isNotEmpty()) {
+        DeleteMarkedFilesDialog(
+            count = markedFileIds.size,
+            onDismiss = { showDeleteMarkedConfirm = false },
+            onConfirm = {
+                val ids = markedFileIds
+                showDeleteMarkedConfirm = false
+                markedFileIds = emptySet()
+                onDeleteMarkedFiles(ids)
+            },
+        )
+    }
+
+    val renameTarget = renamingFile
+    if (renameTarget != null) {
+        RenameFileDialog(
+            item = renameTarget,
+            onDismiss = { renamingFile = null },
+            onConfirm = { newName ->
+                renamingFile = null
+                onRenameFile(renameTarget.id, newName)
+            },
+        )
+    }
 }
 
 @Composable
@@ -507,137 +602,6 @@ private fun FilterChipItem(
             selectedBorderColor = ElectricBlue,
         ),
     )
-}
-
-@Composable
-private fun FileRowCard(
-    item: SharedFileItem,
-    onOpen: () -> Unit,
-    onSave: () -> Unit,
-    onTogglePin: () -> Unit,
-    onToggleArchive: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onOpen)
-            .testTag("file_item_card"),
-        shape = RoundedCornerShape(18.dp),
-        color = MidnightSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (item.isPinned) ElectricBlue.copy(alpha = 0.55f) else BorderSlate,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                modifier = Modifier.size(42.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = ElectricBlue.copy(alpha = 0.14f),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = iconForMime(item.mimeType),
-                        contentDescription = null,
-                        tint = ElectricBlue,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (item.isPinned) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pinned",
-                            tint = ElectricBlue,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    Text(
-                        text = item.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = PrimaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                val originTag = if (item.origin == FileOrigin.HOST_SHARED) "Shared" else "Received"
-                Text(
-                    text = "${formatBytes(item.sizeBytes)} • $originTag" + if (item.isArchived) " • Archived" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SecondaryText,
-                )
-            }
-
-            if (!item.isArchived) {
-                IconButton(
-                    onClick = onTogglePin,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("pin_file_button"),
-                ) {
-                    Icon(
-                        imageVector = if (item.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                        contentDescription = if (item.isPinned) "Unpin" else "Pin",
-                        tint = if (item.isPinned) ElectricBlue else SecondaryText,
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onToggleArchive,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("archive_file_button"),
-            ) {
-                Icon(
-                    imageVector = if (item.isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                    contentDescription = if (item.isArchived) "Unarchive" else "Archive",
-                    tint = if (item.isArchived) WarningAmber else SecondaryText,
-                )
-            }
-
-            if (item.origin == FileOrigin.CLIENT_UPLOADED) {
-                IconButton(
-                    onClick = onSave,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("save_received_file_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "Save to device",
-                        tint = ElectricBlue,
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("delete_file_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Remove file",
-                    tint = SecondaryText,
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -717,16 +681,5 @@ private fun PendingApprovalCard(
                 )
             }
         }
-    }
-}
-
-private fun iconForMime(mimeType: String): ImageVector {
-    return when {
-        mimeType.startsWith("image/") -> Icons.Rounded.Image
-        mimeType.startsWith("video/") -> Icons.Rounded.VideoFile
-        mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
-        mimeType.startsWith("text/") || mimeType == "application/pdf" || mimeType.contains("json") ->
-            Icons.Rounded.Description
-        else -> Icons.Rounded.InsertDriveFile
     }
 }

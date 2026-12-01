@@ -2,7 +2,9 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -26,6 +28,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -41,6 +44,9 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextShareScreen
 import com.example.ui.theme.LocalShareTheme
 import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private object Routes {
     const val HOME = "home"
@@ -51,20 +57,72 @@ private object Routes {
     const val DEVICES = "devices"
 }
 
+private data class SharePayload(
+    val uris: List<Uri>,
+    val text: String?,
+)
+
 class MainActivity : ComponentActivity() {
+
+    private val _incomingShare = MutableStateFlow<SharePayload?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            captureShareIntent(intent)
+        }
         setContent {
             LocalShareTheme {
-                LocalShareRoot()
+                LocalShareRoot(
+                    incomingShareFlow = _incomingShare.asStateFlow(),
+                    onConsumeIncomingShare = { _incomingShare.value = null },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureShareIntent(intent)
+    }
+
+    private fun captureShareIntent(intent: Intent?) {
+        val payload = extractSharePayload(intent) ?: return
+        _incomingShare.value = payload
+    }
+
+    private fun extractSharePayload(intent: Intent?): SharePayload? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
+
+        val uris = LinkedHashSet<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
+                uris.add(it)
+            }
+        } else {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach {
+                uris.add(it)
+            }
+        }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        if (uris.isEmpty() && text == null) return null
+        return SharePayload(uris = uris.toList(), text = text)
     }
 }
 
 @Composable
 private fun LocalShareRoot(
+    incomingShareFlow: StateFlow<SharePayload?>,
+    onConsumeIncomingShare: () -> Unit,
     viewModel: MainViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -128,6 +186,13 @@ private fun LocalShareRoot(
         }
     }
 
+    val incomingShare by incomingShareFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(incomingShare) {
+        val payload = incomingShare ?: return@LaunchedEffect
+        viewModel.handleIncomingShare(payload.uris, payload.text)
+        onConsumeIncomingShare()
+    }
+
     NavHost(
         navController = navController,
         startDestination = Routes.HOME,
@@ -151,11 +216,15 @@ private fun LocalShareRoot(
                 onCancelTransfer = viewModel::cancelTransfer,
                 onClearFinishedTransfers = viewModel::clearFinishedTransfers,
                 onOpenFile = viewModel::openFile,
+                onShareFile = viewModel::shareFile,
+                onShareMarkedFiles = viewModel::shareFiles,
                 onExportFile = viewModel::exportReceivedFile,
                 onExportAllFiles = { uri -> viewModel.exportAllFiles(uri) },
                 onDeleteAllFiles = { viewModel.deleteAllFiles() },
+                onDeleteMarkedFiles = viewModel::deleteFiles,
                 onTogglePinFile = viewModel::togglePinFile,
                 onToggleArchiveFile = viewModel::toggleArchiveFile,
+                onRenameFile = viewModel::renameFile,
                 onDeleteFile = viewModel::deleteFile,
                 onApprovePending = viewModel::approvePendingUpload,
                 onRejectPending = viewModel::rejectPendingUpload,
@@ -185,11 +254,15 @@ private fun LocalShareRoot(
                 screenTitle = "Send",
                 onAddFiles = viewModel::addHostFiles,
                 onOpenFile = viewModel::openFile,
+                onShareFile = viewModel::shareFile,
+                onShareMarkedFiles = viewModel::shareFiles,
                 onExportFile = viewModel::exportReceivedFile,
                 onExportAllFiles = viewModel::exportAllFiles,
                 onDeleteAllFiles = viewModel::deleteAllFiles,
+                onDeleteMarkedFiles = viewModel::deleteFiles,
                 onTogglePinFile = viewModel::togglePinFile,
                 onToggleArchiveFile = viewModel::toggleArchiveFile,
+                onRenameFile = viewModel::renameFile,
                 onDeleteFile = viewModel::deleteFile,
                 onApprovePending = viewModel::approvePendingUpload,
                 onRejectPending = viewModel::rejectPendingUpload,
@@ -207,11 +280,15 @@ private fun LocalShareRoot(
                 pendingUploads = pendingUploads,
                 transfers = transfers,
                 onOpenFile = viewModel::openFile,
+                onShareFile = viewModel::shareFile,
+                onShareMarkedFiles = viewModel::shareFiles,
                 onExportFile = viewModel::exportReceivedFile,
                 onExportAllFiles = viewModel::exportAllFiles,
                 onDeleteAllFiles = viewModel::deleteAllFiles,
+                onDeleteMarkedFiles = viewModel::deleteFiles,
                 onTogglePinFile = viewModel::togglePinFile,
                 onToggleArchiveFile = viewModel::toggleArchiveFile,
+                onRenameFile = viewModel::renameFile,
                 onDeleteFile = viewModel::deleteFile,
                 onApprovePending = viewModel::approvePendingUpload,
                 onRejectPending = viewModel::rejectPendingUpload,

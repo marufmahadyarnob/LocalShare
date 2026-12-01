@@ -1,10 +1,10 @@
 package com.example.ui.components
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,21 +19,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HourglassTop
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,16 +42,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -105,11 +99,15 @@ fun HomeRecentSection(
     texts: List<SharedTextItem>,
     pendingUploads: List<PendingUploadItem>,
     onOpenFile: (SharedFileItem) -> Unit,
+    onShareFile: (SharedFileItem) -> Unit,
+    onShareMarkedFiles: (List<SharedFileItem>) -> Unit,
     onExportFile: (SharedFileItem, Uri) -> Unit,
     onExportAllFiles: (Uri) -> Unit,
     onDeleteAllFiles: () -> Unit,
+    onDeleteMarkedFiles: (Set<String>) -> Unit,
     onTogglePinFile: (String) -> Unit,
     onToggleArchiveFile: (String) -> Unit,
+    onRenameFile: (String, String) -> Unit,
     onDeleteFile: (String) -> Unit,
     onApprovePending: (String) -> Unit,
     onRejectPending: (String) -> Unit,
@@ -122,7 +120,26 @@ fun HomeRecentSection(
     var filter by remember { mutableStateOf(HomeRecentFilter.ALL) }
     var pendingExportItem by remember { mutableStateOf<SharedFileItem?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var showDeleteMarkedConfirm by remember { mutableStateOf(false) }
+    var renamingFile by remember { mutableStateOf<SharedFileItem?>(null) }
+    var markedFileIds by remember { mutableStateOf(emptySet<String>()) }
     val clipboardManager = LocalClipboardManager.current
+
+    LaunchedEffect(files) {
+        val validIds = files.mapTo(HashSet()) { it.id }
+        val pruned = markedFileIds.filterTo(HashSet()) { it in validIds }
+        if (pruned.size != markedFileIds.size) {
+            markedFileIds = pruned
+        }
+    }
+
+    BackHandler(enabled = markedFileIds.isNotEmpty()) {
+        markedFileIds = emptySet()
+    }
+
+    fun toggleMark(id: String) {
+        markedFileIds = if (id in markedFileIds) markedFileIds - id else markedFileIds + id
+    }
 
     val saveFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
@@ -195,44 +212,98 @@ fun HomeRecentSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Recent",
-                style = MaterialTheme.typography.titleMedium,
-                color = PrimaryText,
-                modifier = Modifier.semantics { heading() },
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { saveAllTreeLauncher.launch(null) },
-                    enabled = activeFiles.isNotEmpty(),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_download_all_button"),
+            if (markedFileIds.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DownloadForOffline,
-                        contentDescription = "Download all files",
-                        tint = if (activeFiles.isNotEmpty()) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                    IconButton(
+                        onClick = { markedFileIds = emptySet() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_clear_marks_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear selection",
+                            tint = PrimaryText,
+                        )
+                    }
+                    Text(
+                        text = "${markedFileIds.size} marked",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ElectricBlue,
                     )
                 }
-                IconButton(
-                    onClick = { showDeleteAllConfirm = true },
-                    enabled = hasDeletableFiles,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_delete_all_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteSweep,
-                        contentDescription = "Delete all unpinned files",
-                        tint = if (hasDeletableFiles) ErrorRed else SecondaryText.copy(alpha = 0.4f),
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val selected = activeFiles.filter { it.id in markedFileIds }
+                            onShareMarkedFiles(selected)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_share_marked_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share marked files",
+                            tint = ElectricBlue,
+                        )
+                    }
+                    IconButton(
+                        onClick = { showDeleteMarkedConfirm = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_delete_marked_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete marked files",
+                            tint = ErrorRed,
+                        )
+                    }
                 }
-                TextButton(
-                    onClick = onOpenAllReceive,
-                    modifier = Modifier.testTag("home_recent_view_all_button"),
-                ) {
-                    Text("View all", color = ElectricBlue)
+            } else {
+                Text(
+                    text = "Recent",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PrimaryText,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { saveAllTreeLauncher.launch(null) },
+                        enabled = activeFiles.isNotEmpty(),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_download_all_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadForOffline,
+                            contentDescription = "Download all files",
+                            tint = if (activeFiles.isNotEmpty()) SuccessGreen else SecondaryText.copy(alpha = 0.4f),
+                        )
+                    }
+                    IconButton(
+                        onClick = { showDeleteAllConfirm = true },
+                        enabled = hasDeletableFiles,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_delete_all_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Delete all unpinned files",
+                            tint = if (hasDeletableFiles) ErrorRed else SecondaryText.copy(alpha = 0.4f),
+                        )
+                    }
+                    TextButton(
+                        onClick = onOpenAllReceive,
+                        modifier = Modifier.testTag("home_recent_view_all_button"),
+                    ) {
+                        Text("View all", color = ElectricBlue)
+                    }
                 }
             }
         }
@@ -274,16 +345,31 @@ fun HomeRecentSection(
             entries.forEach { entry ->
                 when (entry) {
                     is RecentEntry.FileEntry -> {
-                        HomeRecentFileCard(
-                            item = entry.item,
-                            onOpen = { onOpenFile(entry.item) },
-                            onSave = {
-                                pendingExportItem = entry.item
-                                saveFileLauncher.launch(entry.item.displayName)
+                        val fileItem = entry.item
+                        SharedFileCard(
+                            item = fileItem,
+                            isMarked = fileItem.id in markedFileIds,
+                            inSelectionMode = markedFileIds.isNotEmpty(),
+                            cardTag = "home_recent_file_card",
+                            onCardClick = {
+                                if (markedFileIds.isNotEmpty()) {
+                                    toggleMark(fileItem.id)
+                                } else {
+                                    onOpenFile(fileItem)
+                                }
                             },
-                            onTogglePin = { onTogglePinFile(entry.item.id) },
-                            onToggleArchive = { onToggleArchiveFile(entry.item.id) },
-                            onDelete = { onDeleteFile(entry.item.id) },
+                            onShare = { onShareFile(fileItem) },
+                            onDelete = { onDeleteFile(fileItem.id) },
+                            onTogglePin = { onTogglePinFile(fileItem.id) },
+                            onToggleArchive = { onToggleArchiveFile(fileItem.id) },
+                            onToggleMark = { toggleMark(fileItem.id) },
+                            onRename = { renamingFile = fileItem },
+                            onSave = if (fileItem.origin == FileOrigin.CLIENT_UPLOADED) {
+                                {
+                                    pendingExportItem = fileItem
+                                    saveFileLauncher.launch(fileItem.displayName)
+                                }
+                            } else null,
                         )
                     }
                     is RecentEntry.TextEntry -> {
@@ -332,6 +418,30 @@ fun HomeRecentSection(
             },
         )
     }
+    if (showDeleteMarkedConfirm && markedFileIds.isNotEmpty()) {
+        DeleteMarkedFilesDialog(
+            count = markedFileIds.size,
+            onDismiss = { showDeleteMarkedConfirm = false },
+            onConfirm = {
+                val ids = markedFileIds
+                showDeleteMarkedConfirm = false
+                markedFileIds = emptySet()
+                onDeleteMarkedFiles(ids)
+            },
+        )
+    }
+
+    val renameTarget = renamingFile
+    if (renameTarget != null) {
+        RenameFileDialog(
+            item = renameTarget,
+            onDismiss = { renamingFile = null },
+            onConfirm = { newName ->
+                renamingFile = null
+                onRenameFile(renameTarget.id, newName)
+            },
+        )
+    }
 }
 
 @Composable
@@ -358,129 +468,6 @@ private fun RecentFilterChip(
             selectedBorderColor = ElectricBlue,
         ),
     )
-}
-
-@Composable
-private fun HomeRecentFileCard(
-    item: SharedFileItem,
-    onOpen: () -> Unit,
-    onSave: () -> Unit,
-    onTogglePin: () -> Unit,
-    onToggleArchive: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val isReceived = item.origin == FileOrigin.CLIENT_UPLOADED
-    val badgeColor = if (isReceived) SuccessGreen else ElectricBlue
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onOpen)
-            .testTag("home_recent_file_card"),
-        shape = RoundedCornerShape(18.dp),
-        color = MidnightSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (item.isPinned) ElectricBlue.copy(alpha = 0.55f) else BorderSlate,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = badgeColor.copy(alpha = 0.14f),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = iconForFileMime(item.mimeType),
-                        contentDescription = null,
-                        tint = badgeColor,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (item.isPinned) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pinned",
-                            tint = ElectricBlue,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                    Text(
-                        text = item.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = PrimaryText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "${formatBytes(item.sizeBytes)} • ${if (isReceived) "Received" else "Sent"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SecondaryText,
-                )
-            }
-
-            IconButton(
-                onClick = onTogglePin,
-                modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
-                Icon(
-                    imageVector = if (item.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                    contentDescription = if (item.isPinned) "Unpin" else "Pin",
-                    tint = if (item.isPinned) ElectricBlue else SecondaryText,
-                )
-            }
-
-            IconButton(
-                onClick = onToggleArchive,
-                modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Archive,
-                    contentDescription = "Archive",
-                    tint = SecondaryText,
-                )
-            }
-
-            if (isReceived) {
-                IconButton(
-                    onClick = onSave,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "Save to device",
-                        tint = SuccessGreen,
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete",
-                    tint = SecondaryText,
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -677,16 +664,5 @@ private fun HomePendingUploadCard(
                 )
             }
         }
-    }
-}
-
-private fun iconForFileMime(mimeType: String): ImageVector {
-    return when {
-        mimeType.startsWith("image/") -> Icons.Rounded.Image
-        mimeType.startsWith("video/") -> Icons.Rounded.VideoFile
-        mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
-        mimeType.startsWith("text/") || mimeType == "application/pdf" || mimeType.contains("json") ->
-            Icons.Rounded.Description
-        else -> Icons.Rounded.InsertDriveFile
     }
 }

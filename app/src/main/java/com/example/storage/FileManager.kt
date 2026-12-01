@@ -1,6 +1,7 @@
 package com.example.storage
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -375,6 +376,151 @@ class FileManager(private val context: Context) {
         }
     }
 
+    fun shareFiles(items: List<SharedFileItem>): Boolean {
+        if (items.isEmpty()) return false
+        val uris = ArrayList<Uri>(items.size)
+        val mimeTypes = mutableListOf<String>()
+
+        for (item in items) {
+            val uri: Uri? = when (item.origin) {
+                FileOrigin.CLIENT_UPLOADED -> {
+                    val path = item.localFilePath ?: continue
+                    val file = File(path).canonicalFile
+                    val base = uploadsDir.canonicalFile
+                    if (!file.toPath().startsWith(base.toPath()) || !file.exists() || !file.isFile) {
+                        null
+                    } else {
+                        runCatching {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        }.getOrNull()
+                    }
+                }
+                FileOrigin.HOST_SHARED -> {
+                    item.uriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                }
+            }
+            if (uri != null) {
+                uris.add(uri)
+                mimeTypes.add(
+                    item.mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                        ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                        ?: "*/*"
+                )
+            }
+        }
+
+        if (uris.isEmpty()) return false
+
+        val commonMime = when {
+            mimeTypes.size == 1 -> mimeTypes.first()
+            mimeTypes.all { it.startsWith("image/") } -> "image/*"
+            mimeTypes.all { it.startsWith("video/") } -> "video/*"
+            mimeTypes.all { it.startsWith("audio/") } -> "audio/*"
+            else -> "*/*"
+        }
+
+        val shareIntent = if (uris.size == 1) {
+            val singleUri = uris.first()
+            Intent(Intent.ACTION_SEND).apply {
+                type = commonMime
+                putExtra(Intent.EXTRA_STREAM, singleUri)
+                clipData = ClipData.newUri(context.contentResolver, items.first().displayName, singleUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            val clip = ClipData.newUri(context.contentResolver, items.first().displayName, uris.first())
+            for (i in 1 until uris.size) {
+                clip.addItem(ClipData.Item(uris[i]))
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = commonMime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        val chooserTitle = if (items.size == 1) items.first().displayName else "Share ${items.size} files"
+        return try {
+            context.startActivity(
+                Intent.createChooser(shareIntent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun renameFile(id: String, rawNewName: String): SharedFileItem? {
+        val current = itemsMap[id] ?: return null
+        val sanitized = SecurityValidator.sanitizeFilename(rawNewName)
+        if (sanitized.isBlank() || sanitized == current.displayName) return current
+
+        val updated = when (current.origin) {
+            FileOrigin.CLIENT_UPLOADED -> {
+                val oldPath = current.localFilePath ?: return null
+                val oldFile = File(oldPath).canonicalFile
+                val base = uploadsDir.canonicalFile
+                if (!oldFile.toPath().startsWith(base.toPath()) || !oldFile.exists() || !oldFile.isFile) {
+                    return null
+                }
+                val destFile = SecurityValidator.resolveUniqueFile(uploadsDir, sanitized)
+                if (oldFile.canonicalFile != destFile.canonicalFile) {
+                    val moved = oldFile.renameTo(destFile)
+                    if (!moved) {
+                        val copied = runCatching {
+                            oldFile.inputStream().use { input ->
+                                destFile.outputStream().use { output ->
+                                    input.copyTo(output, bufferSize = 64 * 1024)
+                                }
+                            }
+                            oldFile.delete()
+                            true
+                        }.getOrDefault(false)
+                        if (!copied) return null
+                    }
+                }
+                val oldKey = flagKeyFor(current.origin, current.displayName, current.uriString)
+                val newKey = flagKeyFor(current.origin, destFile.name, current.uriString)
+                var flagsChanged = false
+                if (pinnedKeys.remove(oldKey)) {
+                    pinnedKeys.add(newKey)
+                    flagsChanged = true
+                }
+                if (archivedKeys.remove(oldKey)) {
+                    archivedKeys.add(newKey)
+                    flagsChanged = true
+                }
+                if (flagsChanged) persistFlags()
+
+                current.copy(
+                    displayName = destFile.name,
+                    localFilePath = destFile.absolutePath,
+                    mimeType = SecurityValidator.inferSafeMimeType(destFile.name),
+                    isPreviewable = SecurityValidator.isPreviewableExtension(destFile.name),
+                )
+            }
+            FileOrigin.HOST_SHARED -> {
+                val inferredMime = SecurityValidator.inferSafeMimeType(sanitized)
+                val finalMime = if (inferredMime == "application/octet-stream" && !sanitized.contains('.')) {
+                    current.mimeType
+                } else {
+                    inferredMime
+                }
+                current.copy(
+                    displayName = sanitized,
+                    mimeType = finalMime,
+                    isPreviewable = SecurityValidator.isPreviewableExtension(sanitized),
+                )
+            }
+        }
+
+        itemsMap[id] = updated
+        emitSorted()
+        return updated
+    }
+
     fun deleteFile(id: String): Boolean {
         val item = itemsMap.remove(id) ?: return false
         val key = flagKeyFor(item.origin, item.displayName, item.uriString)
@@ -404,6 +550,14 @@ class FileManager(private val context: Context) {
         var count = 0
         for (item in targets) {
             if (deleteFile(item.id)) count++
+        }
+        return count
+    }
+
+    fun deleteFiles(ids: Set<String>): Int {
+        var count = 0
+        for (id in ids) {
+            if (deleteFile(id)) count++
         }
         return count
     }
