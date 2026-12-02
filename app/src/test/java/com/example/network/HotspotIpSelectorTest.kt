@@ -563,4 +563,102 @@ class HotspotIpSelectorTest {
         assertTrue(formatted.contains("Server Binding: Not bound (STOPPED, Configured port: 8080)"))
         assertTrue(formatted.contains("REJECTED"))
     }
+
+    @Test
+    fun `selects tether-hinted wlan0 reported as TRANSPORT_WIFI when Hotspot AP is enabled and Wi-Fi STA is disabled`() {
+        val interfaces = listOf(
+            ObservedNetworkInterface(
+                name = "lo",
+                isUp = true,
+                isLoopback = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("127.0.0.1", 8)),
+            ),
+            ObservedNetworkInterface(
+                name = "rmnet_data0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("10.220.4.18", 30)),
+            ),
+            ObservedNetworkInterface(
+                name = "tun0",
+                isUp = true,
+                isPointToPoint = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("10.8.0.2", 24)),
+            ),
+            ObservedNetworkInterface(
+                name = "wlan0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("10.104.39.43", 24)),
+                ipv6Addresses = listOf(ObservedIpv6Address("fe80::1234", 64)),
+            ),
+        )
+        val env = SystemNetworkEnvironment(
+            wifiClientInterfaces = setOf("wlan0"),
+            wifiClientAddresses = setOf("10.104.39.43"),
+            excludedInterfaces = setOf("rmnet_data0", "tun0"),
+            excludedAddresses = setOf("10.220.4.18", "10.8.0.2"),
+            tetherHintInterfaces = setOf("wlan0"),
+            linkProperties = listOf(
+                LinkPropertiesDiagnostic(
+                    interfaceName = "wlan0",
+                    transports = listOf("WIFI"),
+                    ipv4Addresses = listOf("10.104.39.43/24"),
+                    ipv6Addresses = listOf("fe80::1234/64"),
+                    routes = listOf("fe80::/64", "10.104.39.0/24"),
+                ),
+            ),
+            isWifiStaEnabled = false,
+            wifiApStateHint = WifiApStateHint.ENABLED,
+        )
+
+        val state = HotspotIpSelector.selectHotspotHost(interfaces, env)
+
+        assertEquals(HotspotDetectionStatus.DETECTED, state.status)
+        assertTrue(state.isHotspotEnabled)
+        assertTrue(state.isInterfaceDetected)
+        assertTrue(state.isIpv4Detected)
+        assertTrue(state.isReadyForHotspot)
+        assertEquals("wlan0", state.interfaceName)
+        assertEquals("10.104.39.43", state.ipv4Address)
+        assertEquals(HotspotDetectionConfidence.HIGH, state.confidence)
+        assertEquals(
+            "http://10.104.39.43:8080/",
+            HotspotIpSelector.buildSharingUrl(state, port = 8080),
+        )
+    }
+
+    @Test
+    fun `selects tether-hinted wlan0 with unknown up state and preserves exclusion when Wi-Fi STA is enabled or non-hotspot transport applies`() {
+        val wlanUnknownUp = ObservedNetworkInterface(
+            name = "wlan0",
+            isUp = true,
+            isUpKnown = false,
+            ipv4Addresses = listOf(ObservedIpv4Address("10.104.39.43", 24)),
+        )
+        val enabledStaOffEnv = SystemNetworkEnvironment(
+            wifiClientInterfaces = setOf("wlan0"),
+            wifiClientAddresses = setOf("10.104.39.43"),
+            tetherHintInterfaces = setOf("wlan0"),
+            isWifiStaEnabled = false,
+            wifiApStateHint = WifiApStateHint.ENABLED,
+        )
+        val detected = HotspotIpSelector.selectHotspotHost(listOf(wlanUnknownUp), enabledStaOffEnv)
+        assertEquals(HotspotDetectionStatus.DETECTED, detected.status)
+        assertEquals("10.104.39.43", detected.ipv4Address)
+
+        // If Wi-Fi STA is still enabled, TRANSPORT_WIFI wlan0 must remain excluded
+        val staActiveState = HotspotIpSelector.selectHotspotHost(
+            listOf(wlanUnknownUp),
+            enabledStaOffEnv.copy(isWifiStaEnabled = true),
+        )
+        assertEquals(HotspotDetectionStatus.IP_UNAVAILABLE, staActiveState.status)
+        assertNull(staActiveState.ipv4Address)
+
+        // If ConnectivityManager marks the interface as non-Hotspot (VPN/Cellular/USB), exclusion remains enforced
+        val nonHotspotTransportState = HotspotIpSelector.selectHotspotHost(
+            listOf(wlanUnknownUp),
+            enabledStaOffEnv.copy(excludedInterfaces = setOf("wlan0")),
+        )
+        assertEquals(HotspotDetectionStatus.IP_UNAVAILABLE, nonHotspotTransportState.status)
+        assertNull(nonHotspotTransportState.ipv4Address)
+    }
 }

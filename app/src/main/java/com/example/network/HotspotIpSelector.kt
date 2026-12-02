@@ -92,7 +92,7 @@ object HotspotIpSelector {
         nowMs: Long = System.currentTimeMillis(),
         enumerationError: String? = null,
     ): HotspotNetworkState {
-        val excludedInterfaces = (environment.excludedInterfaces + environment.wifiClientInterfaces)
+        val nonHotspotExcludedInterfaces = environment.excludedInterfaces
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .toSet()
@@ -102,7 +102,9 @@ object HotspotIpSelector {
             .filter { it.isNotEmpty() }
             .toSet()
 
-        val excludedAddresses = (environment.excludedAddresses + environment.wifiClientAddresses)
+        val allExcludedInterfacesForApScan = nonHotspotExcludedInterfaces + wifiClientIfacesLower
+
+        val nonHotspotExcludedAddresses = environment.excludedAddresses
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
@@ -120,7 +122,7 @@ object HotspotIpSelector {
         val hasExplicitApInterfaceObserved = observedInterfaces.any { iface ->
             val n = iface.name.trim().lowercase()
             n.isNotEmpty() &&
-                n !in excludedInterfaces &&
+                n !in allExcludedInterfacesForApScan &&
                 (!iface.isUpKnown || iface.isUp) &&
                 !iface.isLoopback &&
                 !iface.isPointToPoint &&
@@ -152,6 +154,12 @@ object HotspotIpSelector {
 
             val explicitKind = classifyInterface(normalizedName)
             val matchesTetherHint = normalizedName in tetherHints
+            val isWifiTransportSupersededByActiveHotspot =
+                environment.wifiApStateHint == WifiApStateHint.ENABLED &&
+                    environment.isWifiStaEnabled == false &&
+                    matchesTetherHint &&
+                    (!iface.isUpKnown || iface.isUp)
+
             val kind = when {
                 explicitKind != null -> explicitKind
                 matchesTetherHint -> HotspotInterfaceKind.TETHER_CORROBORATED
@@ -168,10 +176,10 @@ object HotspotIpSelector {
                 iface.isLoopback -> "Loopback interface"
                 iface.isPointToPoint -> "Point-to-point tunnel interface"
                 iface.isUpKnown && !iface.isUp -> "Interface is DOWN"
-                normalizedName in wifiClientIfacesLower ->
-                    "Active Wi-Fi STA client interface (ConnectivityManager TRANSPORT_WIFI)"
-                normalizedName in excludedInterfaces ->
+                normalizedName in nonHotspotExcludedInterfaces ->
                     "Non-Hotspot transport interface (ConnectivityManager VPN/Cellular/USB/BT/Ethernet)"
+                normalizedName in wifiClientIfacesLower && !isWifiTransportSupersededByActiveHotspot ->
+                    "Active Wi-Fi STA client interface (ConnectivityManager TRANSPORT_WIFI)"
                 isExcludedInterfaceName(normalizedName) ->
                     "Excluded system/tunnel/cellular/virtual prefix or alias"
                 kind == null ->
@@ -309,8 +317,9 @@ object HotspotIpSelector {
                     addr = addr,
                     kind = nonNullKind,
                     matchesTetherHint = matchesTetherHint,
+                    ignoreWifiClientAddressExclusion = isWifiTransportSupersededByActiveHotspot,
                     wifiClientAddresses = wifiClientAddrsSet,
-                    excludedAddresses = excludedAddresses,
+                    nonHotspotExcludedAddresses = nonHotspotExcludedAddresses,
                 )
                 if (rejectionReason != null) {
                     candidateDecisions.add(
@@ -643,16 +652,17 @@ object HotspotIpSelector {
         addr: ObservedIpv4Address,
         kind: HotspotInterfaceKind,
         matchesTetherHint: Boolean,
+        ignoreWifiClientAddressExclusion: Boolean,
         wifiClientAddresses: Set<String>,
-        excludedAddresses: Set<String>,
+        nonHotspotExcludedAddresses: Set<String>,
     ): String? {
         val invalidReason = describeIpv4Invalidity(addr.address)
         if (invalidReason != null) return invalidReason
-        if (addr.address in wifiClientAddresses) {
-            return "Matches active Wi-Fi STA client IP"
-        }
-        if (addr.address in excludedAddresses) {
+        if (addr.address in nonHotspotExcludedAddresses) {
             return "Matches non-Hotspot transport IP (VPN/Cellular/USB/BT/Ethernet)"
+        }
+        if (!ignoreWifiClientAddressExclusion && addr.address in wifiClientAddresses) {
+            return "Matches active Wi-Fi STA client IP"
         }
         if (addr.prefixLength == 32.toShort() && !matchesTetherHint &&
             kind != HotspotInterfaceKind.DEDICATED_AP
