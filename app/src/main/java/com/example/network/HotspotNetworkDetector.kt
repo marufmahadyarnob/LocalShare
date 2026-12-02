@@ -238,10 +238,11 @@ class HotspotNetworkDetector(
     private fun detectCurrentState(): HotspotNetworkState {
         return try {
             val environmentBuild = buildSystemEnvironment()
-            val observedInterfaces = collectObservedInterfaces(environmentBuild.supplementaryInterfaces)
+            val observedResult = collectObservedInterfaces(environmentBuild.supplementaryInterfaces)
             HotspotIpSelector.selectHotspotHost(
-                observedInterfaces = observedInterfaces,
+                observedInterfaces = observedResult.interfaces,
                 environment = environmentBuild.environment,
+                enumerationError = observedResult.error,
             )
         } catch (e: SecurityException) {
             HotspotNetworkState(
@@ -273,83 +274,130 @@ class HotspotNetworkDetector(
         val supplementaryInterfaces: List<ObservedNetworkInterface>,
     )
 
+    private data class ObservedInterfacesResult(
+        val interfaces: List<ObservedNetworkInterface>,
+        val error: String?,
+    )
+
     private fun buildSystemEnvironment(): EnvironmentBuildResult {
         val wifiClientInterfaces = LinkedHashSet<String>()
         val wifiClientAddresses = LinkedHashSet<String>()
         val excludedInterfaces = LinkedHashSet<String>()
         val excludedAddresses = LinkedHashSet<String>()
         val linkPropertyDiagnostics = mutableListOf<String>()
+        val structuredLinkProperties = mutableListOf<LinkPropertiesDiagnostic>()
         val supplementaryInterfaces = mutableListOf<ObservedNetworkInterface>()
 
         @Suppress("DEPRECATION")
         val networks = runCatching { connectivityManager?.allNetworks.orEmpty() }.getOrDefault(emptyArray())
         for (network in networks) {
-            val caps = runCatching { connectivityManager?.getNetworkCapabilities(network) }.getOrNull() ?: continue
             val linkProps = runCatching { connectivityManager?.getLinkProperties(network) }.getOrNull() ?: continue
+            val caps = runCatching { connectivityManager?.getNetworkCapabilities(network) }.getOrNull()
 
             val ifaceName = linkProps.interfaceName?.trim().orEmpty()
-            val observedLinkAddrs = linkProps.linkAddresses.mapNotNull { linkAddr ->
+            val observedLinkIpv4 = mutableListOf<ObservedIpv4Address>()
+            val observedLinkIpv6 = mutableListOf<ObservedIpv6Address>()
+
+            for (linkAddr in linkProps.linkAddresses) {
                 val addr = linkAddr.address
-                if (addr is Inet4Address &&
-                    !addr.isLoopbackAddress &&
-                    !addr.isAnyLocalAddress &&
-                    !addr.isMulticastAddress
-                ) {
-                    val host = addr.hostAddress?.trim()
-                    if (!host.isNullOrEmpty()) {
-                        ObservedIpv4Address(
-                            address = host,
-                            prefixLength = linkAddr.prefixLength.takeIf { it in 1..32 }?.toShort(),
-                        )
-                    } else {
-                        null
+                val prefix = linkAddr.prefixLength.takeIf { it in 1..128 }?.toShort()
+                when (addr) {
+                    is Inet4Address -> {
+                        val host = addr.hostAddress?.trim()
+                        if (!host.isNullOrEmpty()) {
+                            observedLinkIpv4.add(
+                                ObservedIpv4Address(
+                                    address = host,
+                                    prefixLength = prefix?.takeIf { it in 1..32 },
+                                ),
+                            )
+                        }
                     }
-                } else {
-                    null
+                    is java.net.Inet6Address -> {
+                        val host = addr.hostAddress?.substringBefore('%')?.trim()
+                        if (!host.isNullOrEmpty()) {
+                            observedLinkIpv6.add(
+                                ObservedIpv6Address(
+                                    address = host,
+                                    prefixLength = prefix,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
-            val ipv4List = observedLinkAddrs.map { it.address }
 
-            val transports = buildList {
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("WIFI")
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("CELL")
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("VPN")
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("BT")
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("ETH")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
-                ) {
-                    add("USB")
-                }
-            }.ifEmpty { listOf("OTHER") }
+            val ipv4List = observedLinkIpv4.map { it.address }
+            val ipv4Formatted = observedLinkIpv4.map {
+                if (it.prefixLength != null) "${it.address}/${it.prefixLength}" else it.address
+            }
+            val ipv6Formatted = observedLinkIpv6.map {
+                if (it.prefixLength != null) "${it.address}/${it.prefixLength}" else it.address
+            }
 
+            val transports = if (caps == null) {
+                listOf("UNKNOWN")
+            } else {
+                buildList {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("WIFI")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("CELL")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("VPN")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("BT")
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("ETH")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+                    ) {
+                        add("USB")
+                    }
+                }.ifEmpty { listOf("OTHER") }
+            }
+
+            val routesSummary = runCatching {
+                linkProps.routes.mapNotNull { route ->
+                    val dest = route.destination.toString()
+                    val gw = route.gateway?.hostAddress?.substringBefore('%')
+                    if (gw != null && gw != "0.0.0.0" && gw != "::") "$dest->$gw" else dest
+                }.distinct().take(6)
+            }.getOrDefault(emptyList())
+
+            structuredLinkProperties.add(
+                LinkPropertiesDiagnostic(
+                    interfaceName = ifaceName.ifEmpty { "(unnamed)" },
+                    transports = transports,
+                    ipv4Addresses = ipv4Formatted,
+                    ipv6Addresses = ipv6Formatted,
+                    routes = routesSummary,
+                ),
+            )
             linkPropertyDiagnostics.add(
                 "${ifaceName.ifEmpty { "?" }}(${transports.joinToString("+")}): ips=${ipv4List.ifEmpty { listOf("none") }.joinToString(",")}",
             )
 
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
                 if (ifaceName.isNotEmpty()) wifiClientInterfaces.add(ifaceName)
                 wifiClientAddresses.addAll(ipv4List)
             }
 
-            val isNonHotspotTransport =
+            val isNonHotspotTransport = caps != null && (
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ||
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_USB))
+                )
 
             if (isNonHotspotTransport) {
                 if (ifaceName.isNotEmpty()) excludedInterfaces.add(ifaceName)
                 excludedAddresses.addAll(ipv4List)
-            } else if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && ifaceName.isNotEmpty()) {
+            } else if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true && ifaceName.isNotEmpty()) {
                 supplementaryInterfaces.add(
                     ObservedNetworkInterface(
                         name = ifaceName,
                         isUp = true,
                         isUpKnown = true,
-                        ipv4Addresses = observedLinkAddrs,
+                        ipv4Addresses = observedLinkIpv4,
+                        ipv6Addresses = observedLinkIpv6,
                     ),
                 )
             }
@@ -365,6 +413,7 @@ class HotspotNetworkDetector(
             excludedAddresses = excludedAddresses,
             tetherHintInterfaces = lastTetherHintInterfaces,
             linkPropertyDiagnostics = linkPropertyDiagnostics,
+            linkProperties = structuredLinkProperties,
             isWifiStaEnabled = wifiStaEnabled,
             isAirplaneModeOn = isAirplaneModeOn(),
             wifiApStateHint = lastWifiApStateHint,
@@ -377,19 +426,32 @@ class HotspotNetworkDetector(
 
     private fun collectObservedInterfaces(
         supplementaryInterfaces: List<ObservedNetworkInterface>,
-    ): List<ObservedNetworkInterface> {
+    ): ObservedInterfacesResult {
         val byName = LinkedHashMap<String, ObservedNetworkInterface>()
-        val enumeration = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull()
+        var enumerationError: String? = null
+        val enumeration = try {
+            NetworkInterface.getNetworkInterfaces()
+        } catch (t: Throwable) {
+            enumerationError = "${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
 
         while (enumeration != null && enumeration.hasMoreElements()) {
-            val iface = enumeration.nextElement()
+            val iface = try {
+                enumeration.nextElement()
+            } catch (t: Throwable) {
+                enumerationError = "${t.javaClass.simpleName}: ${t.message}"
+                break
+            }
             val name = iface.name?.trim()?.takeIf { it.isNotEmpty() } ?: continue
 
             var isUpKnown = true
+            var flagError: String? = null
             val isUp = try {
                 iface.isUp
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 isUpKnown = false
+                flagError = "${t.javaClass.simpleName}: ${t.message}"
                 true
             }
             val isLoopback = runCatching { iface.isLoopback }.getOrDefault(false)
@@ -397,36 +459,46 @@ class HotspotNetworkDetector(
             val isPointToPoint = runCatching { iface.isPointToPoint }.getOrDefault(false)
 
             val mergedIpv4 = LinkedHashMap<String, ObservedIpv4Address>()
+            val mergedIpv6 = LinkedHashMap<String, ObservedIpv6Address>()
 
             val ifaceAddrs = runCatching { iface.interfaceAddresses }.getOrDefault(emptyList())
             for (interfaceAddr in ifaceAddrs) {
-                val addr = interfaceAddr.address
-                if (addr is Inet4Address &&
-                    !addr.isLoopbackAddress &&
-                    !addr.isAnyLocalAddress &&
-                    !addr.isMulticastAddress
-                ) {
-                    val host = addr.hostAddress?.trim()
-                    if (!host.isNullOrEmpty()) {
-                        mergedIpv4[host] = ObservedIpv4Address(
-                            address = host,
-                            prefixLength = interfaceAddr.networkPrefixLength.takeIf { it in 1..32 },
-                        )
+                when (val addr = interfaceAddr.address) {
+                    is Inet4Address -> {
+                        val host = addr.hostAddress?.trim()
+                        if (!host.isNullOrEmpty()) {
+                            mergedIpv4[host] = ObservedIpv4Address(
+                                address = host,
+                                prefixLength = interfaceAddr.networkPrefixLength.takeIf { it in 1..32 },
+                            )
+                        }
+                    }
+                    is java.net.Inet6Address -> {
+                        val host = addr.hostAddress?.substringBefore('%')?.trim()
+                        if (!host.isNullOrEmpty()) {
+                            mergedIpv6[host] = ObservedIpv6Address(
+                                address = host,
+                                prefixLength = interfaceAddr.networkPrefixLength.takeIf { it in 1..128 },
+                            )
+                        }
                     }
                 }
             }
 
             val inetAddrs = runCatching { iface.inetAddresses }.getOrNull()
             while (inetAddrs != null && inetAddrs.hasMoreElements()) {
-                val addr = inetAddrs.nextElement()
-                if (addr is Inet4Address &&
-                    !addr.isLoopbackAddress &&
-                    !addr.isAnyLocalAddress &&
-                    !addr.isMulticastAddress
-                ) {
-                    val host = addr.hostAddress?.trim()
-                    if (!host.isNullOrEmpty() && !mergedIpv4.containsKey(host)) {
-                        mergedIpv4[host] = ObservedIpv4Address(address = host)
+                when (val addr = inetAddrs.nextElement()) {
+                    is Inet4Address -> {
+                        val host = addr.hostAddress?.trim()
+                        if (!host.isNullOrEmpty() && !mergedIpv4.containsKey(host)) {
+                            mergedIpv4[host] = ObservedIpv4Address(address = host)
+                        }
+                    }
+                    is java.net.Inet6Address -> {
+                        val host = addr.hostAddress?.substringBefore('%')?.trim()
+                        if (!host.isNullOrEmpty() && !mergedIpv6.containsKey(host)) {
+                            mergedIpv6[host] = ObservedIpv6Address(address = host)
+                        }
                     }
                 }
             }
@@ -439,6 +511,8 @@ class HotspotNetworkDetector(
                 isPointToPoint = isPointToPoint,
                 ipv4Addresses = mergedIpv4.values.toList(),
                 isUpKnown = isUpKnown,
+                ipv6Addresses = mergedIpv6.values.toList(),
+                flagError = flagError,
             )
         }
 
@@ -448,15 +522,26 @@ class HotspotNetworkDetector(
             val existing = byName[key]
             if (existing == null) {
                 byName[key] = supp
-            } else if (supp.ipv4Addresses.isNotEmpty()) {
-                val merged = LinkedHashMap<String, ObservedIpv4Address>()
-                existing.ipv4Addresses.forEach { merged[it.address] = it }
-                supp.ipv4Addresses.forEach { merged.putIfAbsent(it.address, it) }
-                byName[key] = existing.copy(ipv4Addresses = merged.values.toList())
+            } else {
+                val merged4 = LinkedHashMap<String, ObservedIpv4Address>()
+                existing.ipv4Addresses.forEach { merged4[it.address] = it }
+                supp.ipv4Addresses.forEach { merged4.putIfAbsent(it.address, it) }
+
+                val merged6 = LinkedHashMap<String, ObservedIpv6Address>()
+                existing.ipv6Addresses.forEach { merged6[it.address] = it }
+                supp.ipv6Addresses.forEach { merged6.putIfAbsent(it.address, it) }
+
+                byName[key] = existing.copy(
+                    ipv4Addresses = merged4.values.toList(),
+                    ipv6Addresses = merged6.values.toList(),
+                )
             }
         }
 
-        return byName.values.toList()
+        return ObservedInterfacesResult(
+            interfaces = byName.values.toList(),
+            error = enumerationError,
+        )
     }
 
     private fun readStickyWifiApStateHint(): WifiApStateHint {

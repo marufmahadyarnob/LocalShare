@@ -72,9 +72,11 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.domain.model.AppSettings
 import com.example.domain.model.NetworkMode
+import com.example.domain.model.ServerState
 import com.example.network.HotspotDetectionStatus
 import com.example.network.HotspotNetworkState
 import com.example.security.SecurityValidator
+import com.example.ui.components.HotspotDiagnosticsSection
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -91,6 +93,7 @@ import com.example.ui.theme.WarningAmber
 fun SettingsScreen(
     settings: AppSettings,
     hotspotState: HotspotNetworkState = HotspotNetworkState(),
+    serverState: ServerState = ServerState(),
     onUpdateNetworkMode: (NetworkMode) -> Unit = {},
     onRefreshHotspot: () -> Unit = {},
     onUpdatePort: (Int) -> Unit,
@@ -270,6 +273,12 @@ fun SettingsScreen(
                                             Text("Refresh", color = ElectricBlue)
                                         }
                                     }
+                                    HotspotDiagnosticsSection(
+                                        hotspotState = hotspotState,
+                                        serverState = serverState,
+                                        configuredPort = settings.port,
+                                        onRefreshHotspot = onRefreshHotspot,
+                                    )
                                 }
                             }
                         }

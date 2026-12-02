@@ -380,6 +380,7 @@ private fun LocalShareRoot(
             SettingsScreen(
                 settings = settings,
                 hotspotState = hotspotState,
+                serverState = serverState,
                 onUpdateNetworkMode = viewModel::updateNetworkMode,
                 onRefreshHotspot = viewModel::refreshHotspotDetection,
                 onUpdatePort = viewModel::updatePort,
