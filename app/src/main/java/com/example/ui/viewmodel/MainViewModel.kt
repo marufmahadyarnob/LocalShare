@@ -353,6 +353,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         textShareRepository.deleteText(id)
     }
 
+    fun deleteTexts(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val deleted = textShareRepository.deleteTexts(ids)
+        if (deleted > 0) {
+            _toastEvents.tryEmit("Deleted $deleted text${if (deleted == 1) "" else "s"}")
+        }
+    }
+
+    fun deleteAllTexts() {
+        val deleted = textShareRepository.deleteAllUnpinnedUnarchived()
+        _toastEvents.tryEmit(
+            if (deleted > 0) "Deleted $deleted text${if (deleted == 1) "" else "s"} (pinned & archived kept)"
+            else "No unpinned texts to delete"
+        )
+    }
+
+    fun shareTextExternal(content: String) {
+        if (content.isBlank()) return
+        val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, content)
+        }
+        val chooser = android.content.Intent.createChooser(sendIntent, "Share text").apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ok = runCatching {
+            app.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            _toastEvents.tryEmit("Unable to share text")
+        }
+    }
+
     fun exportTextToUri(item: SharedTextItem, destinationUri: Uri) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {

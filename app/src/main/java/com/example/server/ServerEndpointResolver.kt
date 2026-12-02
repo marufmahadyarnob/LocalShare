@@ -89,7 +89,11 @@ object ServerEndpointResolver {
             HotspotDetectionStatus.STARTING ->
                 "Mobile Hotspot is starting. Wait for local IPv4 assignment and retry."
             HotspotDetectionStatus.IP_UNAVAILABLE ->
-                "Mobile Hotspot is active, but no local IPv4 address was detected yet."
+                if (state.isInterfaceDetected && !state.interfaceName.isNullOrBlank()) {
+                    "Mobile Hotspot interface (${state.interfaceName}) is active, but no local IPv4 address was detected yet."
+                } else {
+                    "Mobile Hotspot is active, but no local IPv4 address was detected yet."
+                }
             HotspotDetectionStatus.ERROR ->
                 state.statusReason.ifBlank { "Unable to detect Mobile Hotspot network." }
             HotspotDetectionStatus.INACTIVE ->

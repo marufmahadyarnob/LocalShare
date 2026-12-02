@@ -103,6 +103,22 @@ class ServerEndpointResolverTest {
         )
         assertFalse(noIp.isReady)
         assertTrue(noIp.unavailableMessage!!.contains("IPv4"))
+
+        val ifaceOnly = ServerEndpointResolver.resolveTarget(
+            NetworkMode.HOTSPOT,
+            wifi,
+            HotspotNetworkState(
+                status = HotspotDetectionStatus.IP_UNAVAILABLE,
+                interfaceName = "ap0",
+                isHotspotEnabled = true,
+                isInterfaceDetected = true,
+                isIpv4Detected = false,
+            ),
+        )
+        assertFalse(ifaceOnly.isReady)
+        val ifaceMessage = ifaceOnly.unavailableMessage.orEmpty()
+        assertTrue(ifaceMessage.contains("ap0"))
+        assertTrue(ifaceMessage.contains("IPv4"))
     }
 
     @Test

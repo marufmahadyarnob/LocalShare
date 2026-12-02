@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -22,4 +24,11 @@ fun formatBytes(bytes: Long): String {
 fun formatSpeed(bytesPerSec: Long): String {
     if (bytesPerSec <= 0L) return ""
     return "${formatBytes(bytesPerSec)}/s"
+}
+
+fun formatTime(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return runCatching {
+        DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(Date(epochMs))
+    }.getOrDefault("")
 }

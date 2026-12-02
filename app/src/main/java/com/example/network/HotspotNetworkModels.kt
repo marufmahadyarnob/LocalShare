@@ -11,8 +11,10 @@ enum class HotspotDetectionStatus {
 
 enum class HotspotInterfaceKind {
     DEDICATED_AP,
+    BRIDGE_OR_TETHER,
     SECONDARY_WLAN,
     SHARED_WLAN,
+    AP_FALLBACK,
 }
 
 enum class HotspotDetectionConfidence {
@@ -41,6 +43,7 @@ data class ObservedNetworkInterface(
     val isVirtual: Boolean = false,
     val isPointToPoint: Boolean = false,
     val ipv4Addresses: List<ObservedIpv4Address> = emptyList(),
+    val isUpKnown: Boolean = true,
 )
 
 data class SystemNetworkEnvironment(
@@ -48,6 +51,8 @@ data class SystemNetworkEnvironment(
     val wifiClientAddresses: Set<String> = emptySet(),
     val excludedInterfaces: Set<String> = emptySet(),
     val excludedAddresses: Set<String> = emptySet(),
+    val tetherHintInterfaces: Set<String> = emptySet(),
+    val linkPropertyDiagnostics: List<String> = emptyList(),
     val isWifiStaEnabled: Boolean? = null,
     val isAirplaneModeOn: Boolean = false,
     val wifiApStateHint: WifiApStateHint = WifiApStateHint.UNKNOWN,
@@ -69,10 +74,25 @@ data class HotspotNetworkState(
     val statusReason: String = "Hotspot is not active",
     val candidates: List<HotspotInterfaceCandidate> = emptyList(),
     val wifiApStateHint: WifiApStateHint = WifiApStateHint.UNKNOWN,
+    val isHotspotEnabled: Boolean = (
+        status == HotspotDetectionStatus.DETECTED ||
+            status == HotspotDetectionStatus.IP_UNAVAILABLE
+        ),
+    val isInterfaceDetected: Boolean = (
+        status == HotspotDetectionStatus.DETECTED ||
+            !interfaceName.isNullOrBlank()
+        ),
+    val isIpv4Detected: Boolean = (
+        status == HotspotDetectionStatus.DETECTED &&
+            !ipv4Address.isNullOrBlank()
+        ),
+    val diagnosticSummary: String? = null,
     val lastUpdatedAtMs: Long = 0L,
 ) {
     val isReadyForHotspot: Boolean
-        get() = status == HotspotDetectionStatus.DETECTED && !ipv4Address.isNullOrBlank()
+        get() = status == HotspotDetectionStatus.DETECTED &&
+            isIpv4Detected &&
+            !ipv4Address.isNullOrBlank()
 
     fun sameDetectionMeaning(other: HotspotNetworkState): Boolean {
         return status == other.status &&
@@ -81,6 +101,9 @@ data class HotspotNetworkState(
             confidence == other.confidence &&
             statusReason == other.statusReason &&
             candidates == other.candidates &&
-            wifiApStateHint == other.wifiApStateHint
+            wifiApStateHint == other.wifiApStateHint &&
+            isHotspotEnabled == other.isHotspotEnabled &&
+            isInterfaceDetected == other.isInterfaceDetected &&
+            isIpv4Detected == other.isIpv4Detected
     }
 }

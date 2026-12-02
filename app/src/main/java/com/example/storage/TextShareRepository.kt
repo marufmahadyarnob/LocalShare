@@ -77,6 +77,33 @@ class TextShareRepository {
         return removed
     }
 
+    fun deleteTexts(ids: Set<String>): Int {
+        if (ids.isEmpty()) return 0
+        var count = 0
+        for (id in ids) {
+            if (items.remove(id) != null) {
+                count++
+            }
+        }
+        if (count > 0) emitSorted()
+        return count
+    }
+
+    fun deleteAllUnpinnedUnarchived(): Int {
+        val toRemove = items.values
+            .filter { !it.isPinned && !it.isArchived }
+            .map { it.id }
+        if (toRemove.isEmpty()) return 0
+        var count = 0
+        for (id in toRemove) {
+            if (items.remove(id) != null) {
+                count++
+            }
+        }
+        if (count > 0) emitSorted()
+        return count
+    }
+
     fun clearAll() {
         items.clear()
         emitSorted()

@@ -49,22 +49,41 @@ object HotspotIpSelector {
     private val dedicatedApPatterns = listOf(
         Regex("^ap\\d+.*$"),
         Regex("^ap[_-].*$"),
+        Regex("^apbr\\d*.*$"),
         Regex("^swlan\\d*.*$"),
         Regex("^softap\\d*.*$"),
+        Regex("^soft[_-]?ap\\d*.*$"),
         Regex("^wifi[-_]?ap\\d*.*$"),
         Regex("^wlan[-_]?ap\\d*.*$"),
+        Regex("^wlan\\d*[_-]?ap\\d*$"),
+        Regex("^wlap\\d*.*$"),
         Regex("^uap\\d*.*$"),
         Regex("^sap\\d*.*$"),
+        Regex("^athap\\d*.*$"),
+    )
+
+    private val bridgeTetherPatterns = listOf(
+        Regex("^br\\d+.*$"),
+        Regex("^bridge\\d*.*$"),
+        Regex("^br[-_](ap|softap|wlan|tether).*$"),
+        Regex("^tether\\d*.*$"),
+        Regex("^tether[_-].*$"),
     )
 
     private val secondaryWlanPatterns = listOf(
         Regex("^wlan[1-9]\\d*$"),
         Regex("^wl[1-9]\\d*$"),
+        Regex("^wl\\d+\\.\\d+$"),
+        Regex("^wlan\\d+\\.\\d+$"),
+        Regex("^wifi[1-9]\\d*$"),
     )
 
     private val sharedWlanPatterns = listOf(
         Regex("^wlan0$"),
         Regex("^wl0$"),
+        Regex("^wifi0$"),
+        Regex("^ath0$"),
+        Regex("^ra0$"),
     )
 
     fun selectHotspotHost(
@@ -77,6 +96,10 @@ object HotspotIpSelector {
                 status = HotspotDetectionStatus.INACTIVE,
                 statusReason = "Hotspot is turning off",
                 wifiApStateHint = environment.wifiApStateHint,
+                isHotspotEnabled = false,
+                isInterfaceDetected = false,
+                isIpv4Detected = false,
+                diagnosticSummary = "wifiApStateHint=DISABLING",
                 lastUpdatedAtMs = nowMs,
             )
         }
@@ -85,6 +108,10 @@ object HotspotIpSelector {
                 status = HotspotDetectionStatus.ERROR,
                 statusReason = "Hotspot failed to initialize on device",
                 wifiApStateHint = environment.wifiApStateHint,
+                isHotspotEnabled = false,
+                isInterfaceDetected = false,
+                isIpv4Detected = false,
+                diagnosticSummary = "wifiApStateHint=FAILED",
                 lastUpdatedAtMs = nowMs,
             )
         }
@@ -99,41 +126,123 @@ object HotspotIpSelector {
             .filter { it.isNotEmpty() }
             .toSet()
 
+        val tetherHints = environment.tetherHintInterfaces
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && !isExcludedInterfaceName(it) }
+            .toSet()
+
+        val hotspotConfirmedActive = environment.wifiApStateHint == WifiApStateHint.ENABLED ||
+            tetherHints.isNotEmpty()
+
         val candidates = mutableListOf<HotspotInterfaceCandidate>()
-        var hasUpApInterfaceWithoutValidIp = false
+        var detectedInterfaceName: String? = null
+        var hasDetectedHotspotInterface = false
+        val diagnosticLines = mutableListOf<String>()
 
         for (iface in observedInterfaces) {
-            if (!iface.isUp || iface.isLoopback || iface.isVirtual || iface.isPointToPoint) {
+            val rawName = iface.name.trim()
+            val normalizedName = rawName.lowercase()
+            val addrSummary = if (iface.ipv4Addresses.isEmpty()) {
+                "none"
+            } else {
+                iface.ipv4Addresses.joinToString(",") {
+                    if (it.prefixLength != null) "${it.address}/${it.prefixLength}" else it.address
+                }
+            }
+
+            if (normalizedName.isEmpty()) continue
+            if (iface.isLoopback) {
+                diagnosticLines.add("$rawName: excluded(loopback, ips=$addrSummary)")
                 continue
             }
-            val normalizedName = iface.name.trim().lowercase()
-            if (normalizedName.isEmpty() || normalizedName in excludedInterfaces) {
+            if (iface.isPointToPoint) {
+                diagnosticLines.add("$rawName: excluded(pointToPoint, ips=$addrSummary)")
+                continue
+            }
+            if (iface.isUpKnown && !iface.isUp) {
+                diagnosticLines.add("$rawName: excluded(down, ips=$addrSummary)")
+                continue
+            }
+            if (normalizedName in excludedInterfaces) {
+                val reason = if (normalizedName in environment.wifiClientInterfaces.map { it.lowercase() }) {
+                    "cm_wifi_client"
+                } else {
+                    "cm_non_hotspot_transport"
+                }
+                diagnosticLines.add("$rawName: excluded($reason, ips=$addrSummary)")
+                continue
+            }
+            if (isExcludedInterfaceName(normalizedName)) {
+                diagnosticLines.add("$rawName: excluded(name_prefix_or_alias, ips=$addrSummary)")
                 continue
             }
 
-            val kind = classifyInterface(normalizedName) ?: continue
-            val confidence = evaluateConfidence(kind, environment) ?: continue
+            val explicitKind = classifyInterface(normalizedName)
+            val matchesTetherHint = normalizedName in tetherHints
+            val kind = when {
+                explicitKind != null -> explicitKind
+                matchesTetherHint -> HotspotInterfaceKind.BRIDGE_OR_TETHER
+                hotspotConfirmedActive -> HotspotInterfaceKind.AP_FALLBACK
+                else -> {
+                    diagnosticLines.add("$rawName: excluded(unrecognized_name_hotspot_not_confirmed, ips=$addrSummary)")
+                    continue
+                }
+            }
+
+            if (iface.isVirtual &&
+                kind != HotspotInterfaceKind.DEDICATED_AP &&
+                kind != HotspotInterfaceKind.BRIDGE_OR_TETHER &&
+                kind != HotspotInterfaceKind.SECONDARY_WLAN
+            ) {
+                diagnosticLines.add("$rawName: excluded(virtual_non_ap, ips=$addrSummary)")
+                continue
+            }
+
+            val confidence = evaluateConfidence(kind, environment, matchesTetherHint)
+            if (confidence == null) {
+                diagnosticLines.add("$rawName: excluded(shared_wlan_sta_still_active, ips=$addrSummary)")
+                continue
+            }
+
+            val isDefinitelyHotspotIface = kind == HotspotInterfaceKind.DEDICATED_AP ||
+                kind == HotspotInterfaceKind.BRIDGE_OR_TETHER ||
+                matchesTetherHint ||
+                (kind == HotspotInterfaceKind.SECONDARY_WLAN && hotspotConfirmedActive) ||
+                (kind == HotspotInterfaceKind.SHARED_WLAN && environment.isWifiStaEnabled == false)
+
+            if (isDefinitelyHotspotIface) {
+                hasDetectedHotspotInterface = true
+                if (detectedInterfaceName == null) {
+                    detectedInterfaceName = rawName
+                }
+            }
 
             val validAddresses = iface.ipv4Addresses
                 .asSequence()
                 .map { it.copy(address = it.address.trim()) }
-                .filter { isValidHotspotIpv4(it.address) }
-                .filter { it.address !in excludedAddresses }
+                .filter { isValidHotspotIpv4(it.address) && it.address !in excludedAddresses }
+                .distinctBy { it.address }
                 .toList()
 
             if (validAddresses.isEmpty()) {
-                if (kind == HotspotInterfaceKind.DEDICATED_AP ||
-                    environment.wifiApStateHint == WifiApStateHint.ENABLED
-                ) {
-                    hasUpApInterfaceWithoutValidIp = true
+                val reason = if (iface.ipv4Addresses.isEmpty()) {
+                    "no_ipv4_assigned"
+                } else {
+                    "no_valid_rfc1918_ipv4(ips=$addrSummary)"
                 }
+                diagnosticLines.add("$rawName($kind): interface_up_without_valid_ip($reason, isUpKnown=${iface.isUpKnown})")
                 continue
             }
+
+            hasDetectedHotspotInterface = true
+            diagnosticLines.add(
+                "$rawName($kind/$confidence): candidate_ips=${validAddresses.joinToString(",") { it.address }} (isUpKnown=${iface.isUpKnown})",
+            )
 
             for (addr in validAddresses) {
                 candidates.add(
                     HotspotInterfaceCandidate(
-                        interfaceName = iface.name.trim(),
+                        interfaceName = rawName,
                         ipv4Address = addr.address,
                         prefixLength = addr.prefixLength,
                         kind = kind,
@@ -154,6 +263,13 @@ object HotspotIpSelector {
             ),
         )
 
+        val diagSummary = buildDiagnosticsString(
+            environment = environment,
+            tetherHints = tetherHints,
+            interfaceLines = diagnosticLines,
+            selected = sortedCandidates.firstOrNull(),
+        )
+
         if (sortedCandidates.isNotEmpty()) {
             val selected = sortedCandidates.first()
             return HotspotNetworkState(
@@ -164,34 +280,64 @@ object HotspotIpSelector {
                 statusReason = "Hotspot active on ${selected.interfaceName} (${selected.ipv4Address})",
                 candidates = sortedCandidates,
                 wifiApStateHint = environment.wifiApStateHint,
+                isHotspotEnabled = true,
+                isInterfaceDetected = true,
+                isIpv4Detected = true,
+                diagnosticSummary = diagSummary,
                 lastUpdatedAtMs = nowMs,
             )
         }
 
+        val hotspotEnabled = hotspotConfirmedActive || hasDetectedHotspotInterface
+
         return when {
             environment.wifiApStateHint == WifiApStateHint.ENABLING -> HotspotNetworkState(
                 status = HotspotDetectionStatus.STARTING,
+                interfaceName = detectedInterfaceName,
                 statusReason = "Hotspot is starting; waiting for local IPv4 address",
                 wifiApStateHint = environment.wifiApStateHint,
+                isHotspotEnabled = false,
+                isInterfaceDetected = hasDetectedHotspotInterface,
+                isIpv4Detected = false,
+                diagnosticSummary = diagSummary,
                 lastUpdatedAtMs = nowMs,
             )
-            environment.wifiApStateHint == WifiApStateHint.ENABLED || hasUpApInterfaceWithoutValidIp ->
+            hotspotEnabled -> {
+                val reason = if (hasDetectedHotspotInterface && detectedInterfaceName != null) {
+                    "Hotspot interface ($detectedInterfaceName) active, waiting for IPv4 address"
+                } else {
+                    "Mobile Hotspot is active, but no local IPv4 address was exposed by Android"
+                }
                 HotspotNetworkState(
                     status = HotspotDetectionStatus.IP_UNAVAILABLE,
-                    statusReason = "Hotspot appears active, but no reliable local IPv4 address is assigned yet",
+                    interfaceName = detectedInterfaceName,
+                    statusReason = reason,
                     wifiApStateHint = environment.wifiApStateHint,
+                    isHotspotEnabled = true,
+                    isInterfaceDetected = hasDetectedHotspotInterface,
+                    isIpv4Detected = false,
+                    diagnosticSummary = diagSummary,
                     lastUpdatedAtMs = nowMs,
                 )
+            }
             environment.isAirplaneModeOn -> HotspotNetworkState(
                 status = HotspotDetectionStatus.AIRPLANE_MODE,
                 statusReason = "Airplane mode is enabled",
                 wifiApStateHint = environment.wifiApStateHint,
+                isHotspotEnabled = false,
+                isInterfaceDetected = false,
+                isIpv4Detected = false,
+                diagnosticSummary = diagSummary,
                 lastUpdatedAtMs = nowMs,
             )
             else -> HotspotNetworkState(
                 status = HotspotDetectionStatus.INACTIVE,
                 statusReason = "Hotspot is not active",
                 wifiApStateHint = environment.wifiApStateHint,
+                isHotspotEnabled = false,
+                isInterfaceDetected = false,
+                isIpv4Detected = false,
+                diagnosticSummary = diagSummary,
                 lastUpdatedAtMs = nowMs,
             )
         }
@@ -204,6 +350,7 @@ object HotspotIpSelector {
         }
         return when {
             dedicatedApPatterns.any { it.matches(normalized) } -> HotspotInterfaceKind.DEDICATED_AP
+            bridgeTetherPatterns.any { it.matches(normalized) } -> HotspotInterfaceKind.BRIDGE_OR_TETHER
             secondaryWlanPatterns.any { it.matches(normalized) } -> HotspotInterfaceKind.SECONDARY_WLAN
             sharedWlanPatterns.any { it.matches(normalized) } -> HotspotInterfaceKind.SHARED_WLAN
             else -> null
@@ -215,6 +362,7 @@ object HotspotIpSelector {
         if (normalized.isEmpty()) return true
         if (normalized.contains(':')) return true
         if (dedicatedApPatterns.any { it.matches(normalized) }) return false
+        if (bridgeTetherPatterns.any { it.matches(normalized) }) return false
         return excludedInterfacePrefixes.any { prefix -> normalized.startsWith(prefix) }
     }
 
@@ -244,13 +392,22 @@ object HotspotIpSelector {
     private fun evaluateConfidence(
         kind: HotspotInterfaceKind,
         environment: SystemNetworkEnvironment,
+        matchesTetherHint: Boolean,
     ): HotspotDetectionConfidence? {
         return when (kind) {
             HotspotInterfaceKind.DEDICATED_AP -> HotspotDetectionConfidence.HIGH
+            HotspotInterfaceKind.BRIDGE_OR_TETHER -> {
+                if (environment.wifiApStateHint == WifiApStateHint.ENABLED || matchesTetherHint) {
+                    HotspotDetectionConfidence.HIGH
+                } else {
+                    HotspotDetectionConfidence.MEDIUM
+                }
+            }
             HotspotInterfaceKind.SECONDARY_WLAN -> {
                 if (environment.wifiApStateHint == WifiApStateHint.ENABLED ||
                     environment.isWifiStaEnabled == false ||
-                    environment.wifiClientInterfaces.isNotEmpty()
+                    environment.wifiClientInterfaces.isNotEmpty() ||
+                    matchesTetherHint
                 ) {
                     HotspotDetectionConfidence.HIGH
                 } else {
@@ -265,7 +422,40 @@ object HotspotIpSelector {
                     else -> null
                 }
             }
+            HotspotInterfaceKind.AP_FALLBACK -> HotspotDetectionConfidence.MEDIUM
         }
+    }
+
+    private fun buildDiagnosticsString(
+        environment: SystemNetworkEnvironment,
+        tetherHints: Set<String>,
+        interfaceLines: List<String>,
+        selected: HotspotInterfaceCandidate?,
+    ): String {
+        val header = buildString {
+            append("apHint=").append(environment.wifiApStateHint)
+            append(", wifiSta=").append(environment.isWifiStaEnabled)
+            append(", airplane=").append(environment.isAirplaneModeOn)
+            if (tetherHints.isNotEmpty()) {
+                append(", tetherHints=").append(tetherHints.joinToString(","))
+            }
+            if (selected != null) {
+                append(", selected=").append(selected.interfaceName).append('/').append(selected.ipv4Address)
+            } else {
+                append(", selected=none")
+            }
+        }
+        val lpInfo = if (environment.linkPropertyDiagnostics.isNotEmpty()) {
+            " | CM=[" + environment.linkPropertyDiagnostics.joinToString("; ") + "]"
+        } else {
+            ""
+        }
+        val ifInfo = if (interfaceLines.isNotEmpty()) {
+            " | Ifaces=[" + interfaceLines.joinToString("; ") + "]"
+        } else {
+            " | Ifaces=[]"
+        }
+        return header + lpInfo + ifInfo
     }
 
     fun buildSharingUrl(

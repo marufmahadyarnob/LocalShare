@@ -32,6 +32,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -186,6 +189,19 @@ private fun LocalShareRoot(
         }
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, settings.networkMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && settings.networkMode == NetworkMode.HOTSPOT) {
+                viewModel.refreshHotspotDetection()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -346,7 +362,12 @@ private fun LocalShareRoot(
             TextShareScreen(
                 texts = texts,
                 onSendText = viewModel::sendHostText,
+                onTogglePinText = viewModel::togglePinText,
+                onToggleArchiveText = viewModel::toggleArchiveText,
                 onDeleteText = viewModel::deleteText,
+                onDeleteMarkedTexts = viewModel::deleteTexts,
+                onDeleteAllTexts = viewModel::deleteAllTexts,
+                onShareText = viewModel::shareTextExternal,
                 onExportText = viewModel::exportTextToUri,
                 onCopiedToast = {
                     Toast.makeText(context, "Copied text", Toast.LENGTH_SHORT).show()

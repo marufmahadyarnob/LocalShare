@@ -769,7 +769,11 @@ private fun HotspotCompactStatusRow(
     val (statusText, statusColor) = when (hotspotState.status) {
         HotspotDetectionStatus.INACTIVE -> "Hotspot is not active" to SecondaryText
         HotspotDetectionStatus.STARTING -> "Starting Hotspot..." to WarningAmber
-        HotspotDetectionStatus.IP_UNAVAILABLE -> "Hotspot IP not detected" to ErrorRed
+        HotspotDetectionStatus.IP_UNAVAILABLE -> if (hotspotState.isInterfaceDetected) {
+            "Waiting for Hotspot IP..." to WarningAmber
+        } else {
+            "Hotspot IP not detected" to ErrorRed
+        }
         HotspotDetectionStatus.AIRPLANE_MODE -> "Airplane mode enabled" to ErrorRed
         HotspotDetectionStatus.ERROR -> "Hotspot detection error" to ErrorRed
         HotspotDetectionStatus.DETECTED -> return

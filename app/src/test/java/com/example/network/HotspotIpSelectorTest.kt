@@ -341,4 +341,143 @@ class HotspotIpSelectorTest {
         )
         assertNull(HotspotIpSelector.buildSharingUrl(unavailable, port = 8080))
     }
+
+    @Test
+    fun `detects bridged SoftAP IP on br0 when ap0 is up without an IPv4 address`() {
+        val interfaces = listOf(
+            ObservedNetworkInterface(
+                name = "ap0",
+                isUp = true,
+                ipv4Addresses = emptyList(),
+            ),
+            ObservedNetworkInterface(
+                name = "br0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("192.168.144.1", 24)),
+            ),
+            ObservedNetworkInterface(
+                name = "wlan0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("192.168.1.50", 24)),
+            ),
+        )
+        val env = SystemNetworkEnvironment(
+            wifiClientInterfaces = setOf("wlan0"),
+            wifiClientAddresses = setOf("192.168.1.50"),
+            isWifiStaEnabled = true,
+            wifiApStateHint = WifiApStateHint.ENABLED,
+        )
+
+        val state = HotspotIpSelector.selectHotspotHost(interfaces, env)
+
+        assertEquals(HotspotDetectionStatus.DETECTED, state.status)
+        assertTrue(state.isHotspotEnabled)
+        assertTrue(state.isInterfaceDetected)
+        assertTrue(state.isIpv4Detected)
+        assertEquals("br0", state.interfaceName)
+        assertEquals("192.168.144.1", state.ipv4Address)
+        assertEquals(HotspotDetectionConfidence.HIGH, state.confidence)
+    }
+
+    @Test
+    fun `detects Broadcom wl0_1 and OEM AP variants even when marked virtual`() {
+        val interfaces = listOf(
+            ObservedNetworkInterface(
+                name = "wl0.1",
+                isUp = true,
+                isVirtual = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("192.168.49.1", 24)),
+            ),
+        )
+        val env = SystemNetworkEnvironment(
+            isWifiStaEnabled = true,
+            wifiApStateHint = WifiApStateHint.ENABLED,
+        )
+
+        val state = HotspotIpSelector.selectHotspotHost(interfaces, env)
+
+        assertEquals(HotspotDetectionStatus.DETECTED, state.status)
+        assertEquals("wl0.1", state.interfaceName)
+        assertEquals("192.168.49.1", state.ipv4Address)
+        assertEquals(HotspotInterfaceKind.SECONDARY_WLAN, HotspotIpSelector.classifyInterface("wl0.1"))
+        assertEquals(HotspotInterfaceKind.DEDICATED_AP, HotspotIpSelector.classifyInterface("wlan0_ap"))
+        assertEquals(HotspotInterfaceKind.DEDICATED_AP, HotspotIpSelector.classifyInterface("apbr0"))
+        assertEquals(HotspotInterfaceKind.BRIDGE_OR_TETHER, HotspotIpSelector.classifyInterface("tether_ap0"))
+    }
+
+    @Test
+    fun `retains Hotspot interface when SIOCGIFFLAGS isUp cannot be queried due to SELinux`() {
+        val interfaces = listOf(
+            ObservedNetworkInterface(
+                name = "softap0",
+                isUp = true,
+                isUpKnown = false,
+                ipv4Addresses = listOf(ObservedIpv4Address("192.168.210.1", 24)),
+            ),
+        )
+        val env = SystemNetworkEnvironment(
+            wifiApStateHint = WifiApStateHint.ENABLED,
+        )
+
+        val state = HotspotIpSelector.selectHotspotHost(interfaces, env)
+
+        assertEquals(HotspotDetectionStatus.DETECTED, state.status)
+        assertEquals("softap0", state.interfaceName)
+        assertEquals("192.168.210.1", state.ipv4Address)
+    }
+
+    @Test
+    fun `uses non-excluded private fallback interface when Hotspot is confirmed enabled`() {
+        val interfaces = listOf(
+            ObservedNetworkInterface(
+                name = "rmnet_data0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("10.22.14.9", 30)),
+            ),
+            ObservedNetworkInterface(
+                name = "oem_hotspot0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("192.168.155.1", 24)),
+            ),
+        )
+        val env = SystemNetworkEnvironment(
+            excludedInterfaces = setOf("rmnet_data0"),
+            excludedAddresses = setOf("10.22.14.9"),
+            wifiApStateHint = WifiApStateHint.ENABLED,
+        )
+
+        val state = HotspotIpSelector.selectHotspotHost(interfaces, env)
+
+        assertEquals(HotspotDetectionStatus.DETECTED, state.status)
+        assertEquals("oem_hotspot0", state.interfaceName)
+        assertEquals("192.168.155.1", state.ipv4Address)
+        assertEquals(HotspotDetectionConfidence.MEDIUM, state.confidence)
+    }
+
+    @Test
+    fun `separates Hotspot enabled, interface detected, and IPv4 detected states`() {
+        val apIfaceWithoutIp = listOf(
+            ObservedNetworkInterface(
+                name = "ap0",
+                isUp = true,
+                ipv4Addresses = listOf(ObservedIpv4Address("169.254.1.2", 16)),
+            ),
+        )
+        val envEnabled = SystemNetworkEnvironment(wifiApStateHint = WifiApStateHint.ENABLED)
+
+        val withIface = HotspotIpSelector.selectHotspotHost(apIfaceWithoutIp, envEnabled)
+        assertEquals(HotspotDetectionStatus.IP_UNAVAILABLE, withIface.status)
+        assertTrue(withIface.isHotspotEnabled)
+        assertTrue(withIface.isInterfaceDetected)
+        assertFalse(withIface.isIpv4Detected)
+        assertEquals("ap0", withIface.interfaceName)
+        assertTrue(withIface.diagnosticSummary!!.contains("169.254.1.2"))
+
+        val withoutIface = HotspotIpSelector.selectHotspotHost(emptyList(), envEnabled)
+        assertEquals(HotspotDetectionStatus.IP_UNAVAILABLE, withoutIface.status)
+        assertTrue(withoutIface.isHotspotEnabled)
+        assertFalse(withoutIface.isInterfaceDetected)
+        assertFalse(withoutIface.isIpv4Detected)
+        assertNull(withoutIface.interfaceName)
+    }
 }
