@@ -9,8 +9,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,17 +24,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,17 +50,16 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.FilterChip
@@ -87,8 +96,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -124,7 +135,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ConversationScreen(
     conversation: ChatConversation,
@@ -255,16 +266,20 @@ fun ConversationScreen(
     var viewOnceAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var pendingSaveAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
 
-    // Top bar dialogs
+    // Top bar dialogs & profile sheet
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember(conversation.id) { mutableStateOf(conversation.customNickname ?: conversation.title) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var showGroupInfoDialog by remember(conversation.id) { mutableStateOf(false) }
+    var showProfileSheet by remember(conversation.id) { mutableStateOf(false) }
     var knownGuestPeers by remember { mutableStateOf<List<ChatParticipant>>(emptyList()) }
 
-    LaunchedEffect(showGroupInfoDialog) {
-        if (showGroupInfoDialog && isGroup) {
+    val composerFocusRequester = remember(conversation.id) { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isImeVisible = WindowInsets.isImeVisible
+
+    LaunchedEffect(showProfileSheet) {
+        if (showProfileSheet && isGroup) {
             knownGuestPeers = loadKnownGuestPeers()
         }
     }
@@ -410,6 +425,20 @@ fun ConversationScreen(
         }
     }
 
+    var wasImeVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible && !wasImeVisible) {
+            emojiTrayOpen = false
+        }
+        wasImeVisible = isImeVisible
+        if (isImeVisible && visibleMessages.isNotEmpty() && !searchOpen) {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (lastVisible >= visibleMessages.lastIndex - 3) {
+                listState.animateScrollToItem(visibleMessages.lastIndex)
+            }
+        }
+    }
+
     val showScrollToBottom by remember {
         derivedStateOf { messages.isNotEmpty() && listState.canScrollForward }
     }
@@ -485,11 +514,14 @@ fun ConversationScreen(
                         title = {
                             Row(
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .then(
-                                        if (isGroup) Modifier.clickable { showGroupInfoDialog = true } else Modifier,
-                                    )
-                                    .padding(vertical = 2.dp),
+                                    .clickable {
+                                        keyboardController?.hide()
+                                        showProfileSheet = true
+                                    }
+                                    .padding(vertical = 3.dp, horizontal = 2.dp)
+                                    .testTag("conversation_profile_header"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -522,8 +554,8 @@ fun ConversationScreen(
                                                 (if (onlineCount > 0) " • $onlineCount online" else "") +
                                                 autoDelTag
                                         }
-                                        conversation.isOnline -> "Online • Local Wi-Fi$autoDelTag"
-                                        conversation.lastActiveAtMs > 0L -> "Last active ${formatConversationListTime(conversation.lastActiveAtMs)}$autoDelTag"
+                                        conversation.isOnline -> "online$autoDelTag"
+                                        conversation.lastActiveAtMs > 0L -> "last seen ${formatConversationListTime(conversation.lastActiveAtMs)}$autoDelTag"
                                         else -> "${conversation.peerIp ?: "Browser Guest"}$autoDelTag"
                                     }
                                     val subColor = when {
@@ -544,7 +576,10 @@ fun ConversationScreen(
                         actions = {
                             if (isGroup) {
                                 IconButton(
-                                    onClick = { showGroupInfoDialog = true },
+                                    onClick = {
+                                        keyboardController?.hide()
+                                        showProfileSheet = true
+                                    },
                                     modifier = Modifier.testTag("conversation_group_info_button"),
                                 ) {
                                     Icon(Icons.Rounded.Group, contentDescription = "Group info", tint = ElectricBlue)
@@ -571,16 +606,21 @@ fun ConversationScreen(
                                     onDismissRequest = { menuExpanded = false },
                                     containerColor = MidnightElevatedSurface,
                                 ) {
-                                    if (isGroup) {
-                                        DropdownMenuItem(
-                                            text = { Text("Group info & members", color = PrimaryText) },
-                                            leadingIcon = { Icon(Icons.Rounded.Group, null, tint = ElectricBlue) },
-                                            onClick = {
-                                                menuExpanded = false
-                                                showGroupInfoDialog = true
-                                            },
-                                        )
-                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(if (isGroup) "Group info & members" else "View contact info", color = PrimaryText) },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (isGroup) Icons.Rounded.Group else Icons.Rounded.Info,
+                                                null,
+                                                tint = ElectricBlue,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            keyboardController?.hide()
+                                            showProfileSheet = true
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Disappearing messages", color = PrimaryText) },
                                         leadingIcon = { Icon(Icons.Rounded.AutoDelete, null, tint = ElectricBlue) },
@@ -792,24 +832,26 @@ fun ConversationScreen(
                 color = MidnightBackground,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    AnimatedVisibility(visible = emojiTrayOpen) {
+                    AnimatedVisibility(
+                        visible = emojiTrayOpen,
+                        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                        exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+                    ) {
                         ChatEmojiStickerTray(
                             onPickEmoji = { emoji -> composerText += emoji },
                             onPickSticker = { stickerId ->
                                 onSendSticker(stickerId, replyTarget?.id, selectedTopic, false)
                                 replyTarget = null
-                                emojiTrayOpen = false
                             },
                         )
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         ChatMessageComposer(
                             text = composerText,
@@ -831,8 +873,21 @@ fun ConversationScreen(
                                     }
                                 }
                             },
-                            onOpenAttachments = { showAttachPickerDialog = true },
-                            onToggleEmojiTray = { emojiTrayOpen = !emojiTrayOpen },
+                            onOpenAttachments = {
+                                keyboardController?.hide()
+                                emojiTrayOpen = false
+                                showAttachPickerDialog = true
+                            },
+                            onToggleEmojiTray = {
+                                if (emojiTrayOpen) {
+                                    emojiTrayOpen = false
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                } else {
+                                    keyboardController?.hide()
+                                    emojiTrayOpen = true
+                                }
+                            },
                             onOpenSendOptions = { showSendOptionsDialog = true },
                             onStartVoiceRecord = { startVoiceNoteFlow() },
                             onStopAndSendVoice = {
@@ -862,6 +917,10 @@ fun ConversationScreen(
                                 replyTarget = null
                             },
                             isEmojiTrayOpen = emojiTrayOpen,
+                            focusRequester = composerFocusRequester,
+                            onInputFocusChanged = { focused ->
+                                if (focused && emojiTrayOpen) emojiTrayOpen = false
+                            },
                         )
                     }
                 }
@@ -964,6 +1023,13 @@ fun ConversationScreen(
                             showSenderName = isGroup,
                             chatPreferences = chatPreferences,
                             onTapTopic = { topic -> if (isGroup) selectedTopic = topic },
+                            onQuickReply = {
+                                editingTarget = null
+                                replyTarget = msg
+                                emojiTrayOpen = false
+                                composerFocusRequester.requestFocus()
+                                keyboardController?.show()
+                            },
                             onToggleSelect = {
                                 selectedIds = if (msg.id in selectedIds) selectedIds - msg.id else selectedIds + msg.id
                             },
@@ -985,8 +1051,8 @@ fun ConversationScreen(
 
             AnimatedVisibility(
                 visible = showScrollToBottom,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = scaleIn(spring(stiffness = Spring.StiffnessMedium)) + fadeIn(),
+                exit = scaleOut(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = 12.dp),
@@ -998,6 +1064,7 @@ fun ConversationScreen(
                     shape = CircleShape,
                     color = MidnightElevatedSurface,
                     border = BorderStroke(1.dp, BorderSlate),
+                    shadowElevation = 4.dp,
                     onClick = {
                         coroutineScope.launch {
                             if (visibleMessages.isNotEmpty()) {
@@ -1022,11 +1089,17 @@ fun ConversationScreen(
             onReply = {
                 editingTarget = null
                 replyTarget = target
+                emojiTrayOpen = false
+                composerFocusRequester.requestFocus()
+                keyboardController?.show()
             },
             onEdit = {
                 replyTarget = null
                 editingTarget = target
                 composerText = target.body
+                emojiTrayOpen = false
+                composerFocusRequester.requestFocus()
+                keyboardController?.show()
             },
             onCopy = {
                 clipboardManager.setText(AnnotatedString(target.body))
@@ -1045,48 +1118,25 @@ fun ConversationScreen(
     }
 
     if (showAttachPickerDialog) {
-        AlertDialog(
-            onDismissRequest = { showAttachPickerDialog = false },
-            containerColor = MidnightSurface,
-            titleContentColor = PrimaryText,
-            textContentColor = PrimaryText,
-            title = { Text("Attach media or file") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            showAttachPickerDialog = false
-                            mediaPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, BorderSlate),
-                    ) {
-                        Icon(Icons.Rounded.PhotoLibrary, null, tint = ElectricBlue)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Photos & Videos", color = PrimaryText)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showAttachPickerDialog = false
-                            documentPickerLauncher.launch(arrayOf("*/*"))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, BorderSlate),
-                    ) {
-                        Icon(Icons.Rounded.AttachFile, null, tint = ElectricBlue)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Documents, PDFs & ZIPs", color = PrimaryText)
-                    }
-                }
+        TelegramAttachBottomSheet(
+            hasDraftText = composerText.isNotBlank(),
+            autoDeleteSeconds = conversation.autoDeleteSeconds,
+            onDismiss = { showAttachPickerDialog = false },
+            onPickMedia = {
+                mediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                )
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showAttachPickerDialog = false }) {
-                    Text("Cancel", color = SecondaryText)
-                }
+            onPickFiles = {
+                documentPickerLauncher.launch(arrayOf("*/*"))
             },
+            onStartVoiceNote = { startVoiceNoteFlow() },
+            onOpenStickers = {
+                keyboardController?.hide()
+                emojiTrayOpen = true
+            },
+            onOpenScheduleOptions = { showSendOptionsDialog = true },
+            onOpenAutoDelete = { showAutoDeleteDialog = true },
         )
     }
 
@@ -1279,23 +1329,38 @@ fun ConversationScreen(
         )
     }
 
-    if (showGroupInfoDialog && isGroup) {
-        GroupInfoDialog(
+    if (showProfileSheet) {
+        TelegramConversationProfileSheet(
             conversation = conversation,
+            messages = messages,
             participants = activeParticipants,
             knownGuests = knownGuestPeers,
-            onDismiss = { showGroupInfoDialog = false },
-            onCopyInviteCode = { onInviteCodeCopied() },
+            availableTopics = availableTopics,
+            onDismiss = { showProfileSheet = false },
+            onOpenSearch = { searchOpen = true },
+            onToggleMute = onToggleMute,
+            onTogglePin = onTogglePin,
+            onToggleArchive = onToggleArchive,
+            onOpenAutoDelete = { showAutoDeleteDialog = true },
+            onRenamePeer = onRenamePeer,
+            onCopyInviteCode = onInviteCodeCopied,
             onRegenerateInviteCode = onRegenerateInviteCode,
             onUpdateGroupInfo = onUpdateGroupInfo,
             onAddMembers = onAddGroupMembers,
             onSetMemberRole = onSetMemberRole,
             onSetMemberMuted = onSetMemberMuted,
             onRemoveMember = onRemoveMember,
-            onDeleteGroup = {
-                showGroupInfoDialog = false
-                onDeleteConversation()
+            onFilterTopic = { topic -> selectedTopic = topic },
+            onOpenPhoto = { att -> galleryAttachment = att },
+            onOpenVideo = { att -> videoAttachment = att },
+            onOpenDocument = { att -> onOpenOwnedMedia(att.localFilePath, att.mimeType, att.fileName) },
+            onSaveAttachment = { att ->
+                pendingSaveAttachment = att
+                saveFileLauncher.launch(att.fileName)
             },
+            onJumpToMessage = { msgId -> jumpToMessage(msgId) },
+            onDeleteConversation = onDeleteConversation,
+            onInfoCopied = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
         )
     }
 }

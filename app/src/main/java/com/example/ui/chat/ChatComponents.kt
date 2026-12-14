@@ -5,12 +5,20 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,24 +29,33 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,16 +64,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -139,10 +163,11 @@ fun ChatAvatar(
             )
         }
         if (isOnline) {
+            val dotSize = (size.value * 0.27f).coerceIn(11f, 18f).dp
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(13.dp)
+                    .size(dotSize)
                     .clip(CircleShape)
                     .background(SuccessGreen)
                     .border(2.dp, MidnightBackground, CircleShape),
@@ -418,6 +443,7 @@ fun ChatServerStatusBanner(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ChatMessageComposer(
     text: String,
@@ -436,33 +462,66 @@ fun ChatMessageComposer(
     editingBodyPreview: String? = null,
     onCancelReplyOrEdit: () -> Unit = {},
     isEmojiTrayOpen: Boolean = false,
+    focusRequester: FocusRequester = remember { FocusRequester() },
+    onInputFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val canSend = text.trim().isNotEmpty()
     val isEditing = editingBodyPreview != null
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var isInputFocused by remember { mutableStateOf(false) }
+
+    val recPulse = rememberInfiniteTransition(label = "voice_rec_pulse")
+    val recDotAlpha by recPulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "voice_dot_alpha",
+    )
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AnimatedVisibility(visible = replySenderName != null || isEditing) {
+        AnimatedVisibility(
+            visible = replySenderName != null || isEditing,
+            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+        ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 color = MidnightElevatedSurface,
-                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, BorderSlate),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ElectricBlue),
+                    )
+                    Icon(
+                        imageVector = if (isEditing) Icons.Rounded.Edit else Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isEditing) "Editing message" else "Replying to ${replySenderName.orEmpty()}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            text = if (isEditing) "Edit Message" else "Reply to ${replySenderName.orEmpty()}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = ElectricBlue,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = if (isEditing) editingBodyPreview.orEmpty() else replyPreviewText.orEmpty(),
@@ -476,12 +535,18 @@ fun ChatMessageComposer(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
+                            .focusProperties { canFocus = false }
                             .clickable(role = Role.Button, onClick = onCancelReplyOrEdit),
                         shape = CircleShape,
                         color = MidnightSurface,
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text("✕", color = SecondaryText, style = MaterialTheme.typography.labelMedium)
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel reply or edit",
+                                tint = SecondaryText,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }
@@ -493,31 +558,37 @@ fun ChatMessageComposer(
                 modifier = Modifier.fillMaxWidth(),
                 color = MidnightSurface,
                 border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Surface(
+                    Box(
                         modifier = Modifier
                             .size(10.dp)
-                            .clip(CircleShape),
-                        color = ErrorRed,
-                        shape = CircleShape,
-                    ) {}
+                            .graphicsLayer { alpha = recDotAlpha }
+                            .clip(CircleShape)
+                            .background(ErrorRed),
+                    )
                     Text(
-                        text = "Recording ${formatAudioDuration(recordingElapsedMs)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        text = formatAudioDuration(recordingElapsedMs),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = PrimaryText,
+                    )
+                    Text(
+                        text = "Recording voice...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText,
                         modifier = Modifier.weight(1f),
                     )
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
+                            .focusProperties { canFocus = false }
                             .clickable(role = Role.Button, onClick = onCancelVoiceRecord)
                             .testTag("chat_voice_cancel"),
                         shape = RoundedCornerShape(999.dp),
@@ -525,15 +596,16 @@ fun ChatMessageComposer(
                     ) {
                         Text(
                             text = "Cancel",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = ErrorRed,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         )
                     }
                     Surface(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
+                            .focusProperties { canFocus = false }
                             .clickable(role = Role.Button, onClick = onStopAndSendVoice)
                             .testTag("chat_voice_send"),
                         shape = CircleShape,
@@ -551,133 +623,205 @@ fun ChatMessageComposer(
                 }
             }
         } else {
-            Surface(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                color = MidnightSurface,
-                border = BorderStroke(1.dp, BorderSlate),
-                shape = RoundedCornerShape(24.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    color = MidnightSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isInputFocused) ElectricBlue.copy(alpha = 0.45f) else BorderSlate,
+                    ),
+                    shape = RoundedCornerShape(24.dp),
                 ) {
-                    Surface(
+                    Row(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onToggleEmojiTray)
-                            .testTag("chat_emoji_button"),
-                        shape = CircleShape,
-                        color = if (isEmojiTrayOpen) ElectricBlue.copy(alpha = 0.16f) else Color.Transparent,
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("😊", style = MaterialTheme.typography.titleMedium)
-                        }
-                    }
-
-                    if (!isEditing) {
                         Surface(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = onOpenAttachments)
-                                .testTag("chat_attach_button"),
+                                .focusProperties { canFocus = false }
+                                .clickable(role = Role.Button, onClick = onToggleEmojiTray)
+                                .testTag("chat_emoji_button"),
                             shape = CircleShape,
-                            color = Color.Transparent,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("📎", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 38.dp, max = 140.dp)
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                text = if (isEditing) "Edit message..." else "Message...",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = SecondaryText,
-                            )
-                        }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { if (it.length <= 10_000) onTextChange(it) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("chat_composer_input"),
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = PrimaryText),
-                            cursorBrush = SolidColor(ElectricBlue),
-                            maxLines = 6,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                imeAction = ImeAction.Default,
-                            ),
-                            keyboardActions = KeyboardActions.Default,
-                        )
-                    }
-
-                    if (canSend && !isEditing) {
-                        Surface(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = onOpenSendOptions)
-                                .testTag("chat_send_options_button"),
-                            shape = CircleShape,
-                            color = Color.Transparent,
+                            color = if (isEmojiTrayOpen) ElectricBlue.copy(alpha = 0.16f) else Color.Transparent,
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = "Delivery options",
-                                    tint = SecondaryText,
-                                    modifier = Modifier.size(19.dp),
+                                    imageVector = if (isEmojiTrayOpen) Icons.Rounded.Keyboard else Icons.Rounded.SentimentSatisfiedAlt,
+                                    contentDescription = if (isEmojiTrayOpen) "Show keyboard" else "Stickers and emojis",
+                                    tint = if (isEmojiTrayOpen) ElectricBlue else SecondaryText,
+                                    modifier = Modifier.size(22.dp),
                                 )
+                            }
+                        }
+
+                        key("composer_input") {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp, max = 140.dp)
+                                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (text.isEmpty()) {
+                                    Text(
+                                        text = if (isEditing) "Edit message..." else "Message",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = SecondaryText,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = text,
+                                    onValueChange = { if (it.length <= 10_000) onTextChange(it) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(focusRequester)
+                                        .onFocusChanged { state ->
+                                            isInputFocused = state.isFocused
+                                            onInputFocusChanged(state.isFocused)
+                                        }
+                                        .testTag("chat_composer_input"),
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = PrimaryText),
+                                    cursorBrush = SolidColor(ElectricBlue),
+                                    maxLines = 6,
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Sentences,
+                                        imeAction = ImeAction.Default,
+                                    ),
+                                    keyboardActions = KeyboardActions.Default,
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = canSend && !isEditing,
+                            enter = fadeIn() + expandHorizontally(),
+                            exit = fadeOut() + shrinkHorizontally(),
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .focusProperties { canFocus = false }
+                                    .clickable(role = Role.Button, onClick = onOpenSendOptions)
+                                    .testTag("chat_send_options_button"),
+                                shape = CircleShape,
+                                color = Color.Transparent,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = "Delivery options",
+                                        tint = SecondaryText,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = !isEditing,
+                            enter = fadeIn() + expandHorizontally(),
+                            exit = fadeOut() + shrinkHorizontally(),
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .focusProperties { canFocus = false }
+                                    .clickable(role = Role.Button, onClick = onOpenAttachments)
+                                    .testTag("chat_attach_button"),
+                                shape = CircleShape,
+                                color = Color.Transparent,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AttachFile,
+                                        contentDescription = "Attach media or file",
+                                        tint = SecondaryText,
+                                        modifier = Modifier
+                                            .size(21.dp)
+                                            .graphicsLayer { rotationZ = -40f },
+                                    )
+                                }
                             }
                         }
                     }
+                }
 
-                    if (canSend || isEditing) {
-                        Surface(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = canSend, role = Role.Button, onClick = onSend)
-                                .testTag("chat_send_button"),
-                            shape = CircleShape,
-                            color = if (canSend) ElectricBlue else MidnightElevatedSurface,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isEditing) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = if (isEditing) "Save edit" else "Send message",
-                                    tint = if (canSend) MidnightBackground else SecondaryText.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(20.dp),
-                                )
+                // Morphing Telegram Send / Mic FAB (never steals focus from text field)
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = canSend || isEditing,
+                        transitionSpec = {
+                            (scaleIn(spring(stiffness = Spring.StiffnessMedium)) + fadeIn(tween(140))) togetherWith
+                                (scaleOut(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(110)))
+                        },
+                        label = "composer_send_mic_morph",
+                    ) { showSend ->
+                        if (showSend) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .focusProperties { canFocus = false }
+                                    .clickable(
+                                        enabled = canSend,
+                                        role = Role.Button,
+                                        onClick = {
+                                            val hadFocus = isInputFocused
+                                            onSend()
+                                            if (hadFocus) {
+                                                focusRequester.requestFocus()
+                                                keyboardController?.show()
+                                            }
+                                        },
+                                    )
+                                    .testTag("chat_send_button"),
+                                shape = CircleShape,
+                                color = if (canSend) ElectricBlue else MidnightElevatedSurface,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isEditing) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = if (isEditing) "Save edit" else "Send message",
+                                        tint = if (canSend) MidnightBackground else SecondaryText.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
                             }
-                        }
-                    } else {
-                        Surface(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = onStartVoiceRecord)
-                                .testTag("chat_voice_record_button"),
-                            shape = CircleShape,
-                            color = MidnightElevatedSurface,
-                            border = BorderStroke(1.dp, BorderSlate),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("🎙", style = MaterialTheme.typography.titleSmall)
+                        } else {
+                            Surface(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .focusProperties { canFocus = false }
+                                    .clickable(role = Role.Button, onClick = onStartVoiceRecord)
+                                    .testTag("chat_voice_record_button"),
+                                shape = CircleShape,
+                                color = MidnightSurface,
+                                border = BorderStroke(1.dp, BorderSlate),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Record voice note",
+                                        tint = ElectricBlue,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
                             }
                         }
                     }

@@ -1,9 +1,12 @@
 package com.example.ui.chat
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -22,7 +25,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +57,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -144,6 +150,9 @@ fun ChatListScreen(
     }
     val archivedCount = remember(conversations) {
         conversations.count { it.isArchived }
+    }
+    val onlinePeers = remember(conversations) {
+        conversations.filter { !it.isArchived && it.isOnline }
     }
 
     val filteredConversations = remember(conversations, searchQuery, selectedFilter) {
@@ -277,6 +286,20 @@ fun ChatListScreen(
                 ),
             )
         },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = onOpenCreateGroup,
+                shape = CircleShape,
+                containerColor = ElectricBlue,
+                contentColor = MidnightBackground,
+                modifier = Modifier.testTag("chat_fab_new_group"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GroupAdd,
+                    contentDescription = "New Group",
+                )
+            }
+        },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -368,6 +391,48 @@ fun ChatListScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                    }
+                }
+            }
+
+            item {
+                AnimatedVisibility(
+                    visible = onlinePeers.isNotEmpty(),
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                    ) {
+                        items(onlinePeers, key = { "online_${it.id}" }) { peer ->
+                            Column(
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectConversation(peer.id) }
+                                    .padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ChatAvatar(
+                                    title = peer.effectiveTitle,
+                                    colorIndex = peer.avatarColorIndex,
+                                    isOnline = true,
+                                    size = 48.dp,
+                                    avatarEmoji = peer.avatarEmoji,
+                                    isGroup = peer.type == ConversationType.GROUP,
+                                )
+                                Text(
+                                    text = peer.effectiveTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PrimaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -518,11 +583,12 @@ fun ChatListScreen(
                         },
                         onToggleArchive = { onToggleArchive(conv.id) },
                         onDelete = { deletingConv = conv },
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
 
-            item { Spacer(modifier = Modifier.size(12.dp)) }
+            item { Spacer(modifier = Modifier.size(84.dp)) }
         }
     }
 
@@ -620,11 +686,12 @@ private fun ConversationRow(
     onRename: () -> Unit,
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
@@ -650,7 +717,7 @@ private fun ConversationRow(
                 title = conversation.effectiveTitle,
                 colorIndex = conversation.avatarColorIndex,
                 isOnline = conversation.isOnline,
-                size = 50.dp,
+                size = 54.dp,
                 avatarEmoji = conversation.avatarEmoji,
                 isGroup = conversation.type == ConversationType.GROUP,
             )
@@ -732,14 +799,16 @@ private fun ConversationRow(
                     )
 
                     if (conversation.unreadCount > 0) {
+                        val badgeBg = if (conversation.isMuted) SecondaryText.copy(alpha = 0.35f) else ElectricBlue
+                        val badgeFg = if (conversation.isMuted) PrimaryText else MidnightBackground
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = ElectricBlue,
+                            color = badgeBg,
                         ) {
                             Text(
                                 text = if (conversation.unreadCount > 99) "99+" else "${conversation.unreadCount}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MidnightBackground,
+                                color = badgeFg,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                         }
@@ -747,7 +816,7 @@ private fun ConversationRow(
                         Surface(
                             modifier = Modifier.size(10.dp),
                             shape = CircleShape,
-                            color = ElectricBlue,
+                            color = if (conversation.isMuted) SecondaryText else ElectricBlue,
                         ) {}
                     }
                 }
