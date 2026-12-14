@@ -72,7 +72,7 @@
     </div>
   </div>
 
-  <div class="app-shell">
+  <div id="file-sharing-root" class="app-shell">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -290,7 +290,371 @@
     </main>
   </div>
 
+  <div id="chat-root" class="chat-shell hidden" aria-label="LocalShare Chat">
+    <aside class="chat-sidebar">
+      <header class="chat-list-header">
+        <div class="chat-brand-row">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="chat-title">LocalShare Chat</div>
+            <button id="chat-profile-btn" type="button" class="chat-profile-trigger" title="Change display name">
+              <span id="chat-my-name">Guest</span>
+              <span class="chat-edit-tag">Edit</span>
+            </button>
+          </div>
+        </div>
+        <div class="chat-header-right">
+          <button id="chat-join-group-btn" type="button" class="btn btn-secondary btn-sm chat-join-btn" title="Join a group by invite code">+ Group</button>
+          <span id="chat-ws-pill" class="pill pill-offline">
+            <span class="dot"></span>
+            <span id="chat-ws-text">Offline</span>
+          </span>
+        </div>
+      </header>
+
+      <div id="chat-global-notice" class="error-banner chat-notice hidden" role="alert"></div>
+
+      <div class="chat-search-box">
+        <div class="search-wrap chat-search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="chat-search-input" class="input-field search-input" type="search" placeholder="Search chats..." aria-label="Search chats">
+        </div>
+        <div class="chip-row chat-filter-row" role="tablist" aria-label="Filter chats">
+          <button type="button" class="chip active" data-chat-filter="ALL" aria-selected="true">All</button>
+          <button type="button" class="chip" data-chat-filter="UNREAD" aria-selected="false">Unread</button>
+          <button type="button" class="chip" data-chat-filter="ARCHIVED" aria-selected="false">Archived</button>
+        </div>
+      </div>
+
+      <div id="chat-conv-list" class="chat-conv-list"></div>
+      <div id="chat-conv-empty" class="empty-state hidden">
+        <div class="empty-title">No conversations</div>
+      </div>
+    </aside>
+
+    <section class="chat-thread-pane">
+      <div id="chat-thread-empty" class="chat-thread-empty">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+        </div>
+        <div class="empty-title">Select a conversation</div>
+        <div class="muted">Real-time messaging over local Wi-Fi</div>
+      </div>
+
+      <div id="chat-thread-active" class="chat-thread-active hidden">
+        <header class="chat-thread-header">
+          <button id="chat-back-btn" type="button" class="icon-btn chat-back-btn" aria-label="Back to chats">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"/>
+            </svg>
+          </button>
+          <div id="chat-peer-avatar" class="chat-avatar">HS</div>
+          <div class="chat-peer-meta">
+            <div id="chat-peer-title" class="chat-peer-title">Host</div>
+            <div id="chat-peer-status" class="chat-peer-status">Online</div>
+          </div>
+          <div class="chat-thread-actions">
+            <button id="chat-thread-group-btn" type="button" class="icon-btn hidden" title="Group info &amp; members" aria-label="Group info">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                <circle cx="9" cy="7" r="4"/>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+            </button>
+            <button id="chat-thread-search-btn" type="button" class="icon-btn" title="Search in chat" aria-label="Search in chat">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+            </button>
+            <button id="chat-thread-autodelete-btn" type="button" class="icon-btn" title="Disappearing messages" aria-label="Disappearing messages">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <polyline points="12 7 12 12 15 14"/>
+              </svg>
+            </button>
+            <button id="chat-thread-pin-btn" type="button" class="icon-btn" title="Pin / Unpin chat" aria-label="Pin chat">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 17v5"/>
+                <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+              </svg>
+            </button>
+            <button id="chat-thread-mute-btn" type="button" class="icon-btn" title="Mute / Unmute" aria-label="Mute chat">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                <line x1="23" y1="9" x2="17" y2="15"/>
+                <line x1="17" y1="9" x2="23" y2="15"/>
+              </svg>
+            </button>
+            <button id="chat-thread-archive-btn" type="button" class="icon-btn" title="Archive / Unarchive" aria-label="Archive chat">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="21 8 21 21 3 21 3 8"/>
+                <rect x="1" y="3" width="22" height="5"/>
+                <line x1="10" y1="12" x2="14" y2="12"/>
+              </svg>
+            </button>
+            <button id="chat-thread-delete-btn" type="button" class="icon-btn danger" title="Delete chat" aria-label="Delete chat">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div id="chat-thread-search-bar" class="chat-subbar hidden">
+          <input id="chat-thread-search-input" class="input-field chat-subbar-input" type="search" placeholder="Search in conversation..." aria-label="Search in conversation">
+          <span id="chat-thread-search-count" class="muted">0/0</span>
+          <button id="chat-thread-search-prev" type="button" class="icon-btn" aria-label="Previous match">▲</button>
+          <button id="chat-thread-search-next" type="button" class="icon-btn" aria-label="Next match">▼</button>
+          <button id="chat-thread-search-close" type="button" class="icon-btn" aria-label="Close search">✕</button>
+        </div>
+
+        <div id="chat-pinned-bar" class="chat-pinned-bar hidden">
+          <button id="chat-pinned-jump-btn" type="button" class="chat-pinned-jump">
+            <span class="chat-pinned-label">📌 Pinned</span>
+            <span id="chat-pinned-text" class="chat-pinned-text"></span>
+          </button>
+          <button id="chat-pinned-unpin-btn" type="button" class="icon-btn" aria-label="Unpin message" title="Unpin">✕</button>
+        </div>
+
+        <div id="chat-select-bar" class="chat-subbar chat-select-bar hidden">
+          <span id="chat-select-count" class="chat-select-count">0 selected</span>
+          <div class="chat-select-actions">
+            <button id="chat-select-copy-btn" type="button" class="btn btn-secondary btn-sm">Copy</button>
+            <button id="chat-select-forward-btn" type="button" class="btn btn-secondary btn-sm">Forward</button>
+            <button id="chat-select-delete-btn" type="button" class="btn btn-secondary btn-sm danger-text">Delete</button>
+            <button id="chat-select-cancel-btn" type="button" class="text-btn">Cancel</button>
+          </div>
+        </div>
+
+        <div id="chat-topic-bar" class="chat-topic-bar hidden" aria-label="Group topics"></div>
+
+        <div id="chat-messages-scroll" class="chat-messages-scroll">
+          <div id="chat-drop-overlay" class="chat-drop-overlay hidden">Drop files to send in chat</div>
+          <div id="chat-load-older-wrap" class="chat-load-older-wrap hidden">
+            <button id="chat-load-older-btn" type="button" class="btn btn-secondary btn-sm">Load older messages</button>
+          </div>
+          <div id="chat-messages-list" class="chat-messages-list"></div>
+          <button id="chat-scroll-latest-btn" type="button" class="chat-scroll-latest hidden" aria-label="Scroll to latest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="chat-composer-wrap">
+          <div id="chat-muted-banner" class="chat-muted-banner hidden">🔇 You are muted in this group</div>
+          <div id="chat-reply-bar" class="chat-reply-bar hidden">
+            <div class="chat-reply-meta">
+              <div id="chat-reply-title" class="chat-reply-title">Replying</div>
+              <div id="chat-reply-preview" class="chat-reply-preview"></div>
+            </div>
+            <button id="chat-reply-cancel-btn" type="button" class="icon-btn" aria-label="Cancel reply or edit">✕</button>
+          </div>
+
+          <div id="chat-sticker-tray" class="chat-sticker-tray hidden">
+            <div class="chat-tray-tabs">
+              <button type="button" class="chip active" data-tray-tab="stickers">Stickers</button>
+              <button type="button" class="chip" data-tray-tab="emojis">Emojis</button>
+            </div>
+            <div id="chat-sticker-grid" class="chat-sticker-grid"></div>
+            <div id="chat-emoji-grid" class="chat-emoji-grid hidden"></div>
+          </div>
+
+          <div id="chat-recording-bar" class="chat-composer-bar chat-recording-bar hidden">
+            <span class="chat-rec-dot" aria-hidden="true"></span>
+            <span id="chat-rec-time" class="chat-rec-time">Recording 0:00</span>
+            <button id="chat-rec-cancel-btn" type="button" class="text-btn danger-text">Cancel</button>
+            <button id="chat-rec-send-btn" type="button" class="chat-send-btn" aria-label="Send voice note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"/>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+            </button>
+          </div>
+
+          <form id="chat-composer-form" class="chat-composer-bar">
+            <button id="chat-emoji-btn" type="button" class="icon-btn chat-tool-btn" title="Stickers &amp; Emojis" aria-label="Stickers and emojis">😊</button>
+            <button id="chat-attach-btn" type="button" class="icon-btn chat-tool-btn" title="Attach file or media" aria-label="Attach file">📎</button>
+            <input id="chat-file-input" class="sr-only" type="file" multiple>
+            <textarea id="chat-composer-input" class="chat-composer-input" rows="1" maxlength="10000" placeholder="Message..." aria-label="Write a message"></textarea>
+            <button id="chat-send-opts-btn" type="button" class="icon-btn chat-tool-btn hidden" title="Schedule or send silently" aria-label="Delivery options">⏱</button>
+            <button id="chat-voice-btn" type="button" class="icon-btn chat-tool-btn" title="Record voice note" aria-label="Record voice note">🎙</button>
+            <button id="chat-send-btn" type="submit" class="chat-send-btn" disabled aria-label="Send message">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"/>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="chat-profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-profile-title">
+    <div class="modal-card auth-card">
+      <div class="brand-row">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+            <circle cx="12" cy="7" r="4"/>
+          </svg>
+        </div>
+        <div>
+          <h2 id="chat-profile-title" class="card-title">Your Chat Name</h2>
+          <p class="muted">Visible to Host in LocalShare Chat</p>
+        </div>
+      </div>
+      <form id="chat-profile-form" class="auth-form">
+        <input id="chat-profile-input" class="input-field" type="text" maxlength="36" placeholder="Display name (e.g. Alex)" required>
+        <div class="compose-footer">
+          <button id="chat-profile-cancel" type="button" class="text-btn">Keep Current</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save Name</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="chat-msg-menu" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Message actions">
+    <div class="modal-card chat-action-card">
+      <div id="chat-menu-reactions" class="chat-menu-reactions"></div>
+      <div id="chat-menu-actions" class="chat-menu-actions"></div>
+      <button id="chat-menu-close" type="button" class="text-btn chat-menu-close">Cancel</button>
+    </div>
+  </div>
+
+  <div id="chat-upload-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-upload-title">
+    <div class="modal-card auth-card">
+      <h2 id="chat-upload-title" class="card-title">Send Media</h2>
+      <div id="chat-upload-summary" class="muted"></div>
+      <input id="chat-upload-caption" class="input-field" type="text" maxlength="1500" placeholder="Add a caption (optional)">
+      <input id="chat-upload-topic" class="input-field hidden" type="text" maxlength="32" placeholder="Topic tag (optional, e.g. Design)">
+      <label class="chat-check-row"><input id="chat-upload-viewonce" type="checkbox"> <span>View once (photos &amp; videos)</span></label>
+      <label class="chat-check-row"><input id="chat-upload-silent" type="checkbox"> <span>Send silently</span></label>
+      <div id="chat-upload-progress-wrap" class="chat-upload-progress hidden">
+        <div id="chat-upload-progress-bar" class="chat-upload-progress-bar"></div>
+      </div>
+      <div class="compose-footer">
+        <button id="chat-upload-cancel" type="button" class="text-btn">Cancel</button>
+        <button id="chat-upload-confirm" type="button" class="btn btn-primary btn-sm">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="chat-send-opts-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Delivery options">
+    <div class="modal-card auth-card">
+      <h2 class="card-title">Delivery Options</h2>
+      <input id="chat-send-opts-topic" class="input-field hidden" type="text" maxlength="32" placeholder="Topic tag (optional, e.g. Design)">
+      <div id="chat-send-opts-list" class="chat-menu-actions"></div>
+      <button id="chat-send-opts-close" type="button" class="text-btn chat-menu-close">Close</button>
+    </div>
+  </div>
+
+  <div id="chat-autodelete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Disappearing messages">
+    <div class="modal-card auth-card">
+      <h2 class="card-title">Disappearing Messages</h2>
+      <p class="muted">New messages auto-delete after the selected time.</p>
+      <div id="chat-autodelete-list" class="chat-menu-actions"></div>
+      <button id="chat-autodelete-close" type="button" class="text-btn chat-menu-close">Close</button>
+    </div>
+  </div>
+
+  <div id="chat-forward-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Forward messages">
+    <div class="modal-card auth-card">
+      <h2 class="card-title">Forward to...</h2>
+      <div id="chat-forward-list" class="chat-menu-actions"></div>
+      <button id="chat-forward-close" type="button" class="text-btn chat-menu-close">Cancel</button>
+    </div>
+  </div>
+
+  <div id="chat-media-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-media-title">
+    <div class="modal-card preview-card">
+      <div class="preview-header">
+        <div class="preview-title-wrap">
+          <span id="chat-media-title" class="preview-title">Media</span>
+          <span id="chat-media-meta" class="muted"></span>
+        </div>
+        <div class="preview-actions">
+          <button id="chat-media-prev" type="button" class="icon-btn hidden" title="Previous" aria-label="Previous">‹</button>
+          <button id="chat-media-next" type="button" class="icon-btn hidden" title="Next" aria-label="Next">›</button>
+          <button id="chat-media-zoom" type="button" class="icon-btn hidden" title="Toggle zoom" aria-label="Toggle zoom">🔍</button>
+          <a id="chat-media-download" class="icon-btn" title="Download" aria-label="Download" download>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+          </a>
+          <button id="chat-media-close" type="button" class="icon-btn" title="Close" aria-label="Close">✕</button>
+        </div>
+      </div>
+      <div id="chat-media-body" class="preview-body chat-media-body"></div>
+    </div>
+  </div>
+
+  <div id="chat-join-group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-join-group-title">
+    <div class="modal-card auth-card">
+      <h2 id="chat-join-group-title" class="card-title">Join Local Group</h2>
+      <p class="muted">Enter the 6-character invite code shared by the Host.</p>
+      <form id="chat-join-group-form" class="auth-form">
+        <input id="chat-join-code-input" class="input-field" type="text" maxlength="12" placeholder="Invite code (e.g. A7K9M2)" autocomplete="off" required>
+        <div class="compose-footer">
+          <button id="chat-join-group-cancel" type="button" class="text-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Join Group</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="chat-group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-group-modal-title">
+    <div class="modal-card chat-group-card">
+      <div class="chat-group-header">
+        <div id="chat-group-avatar" class="chat-avatar">💬</div>
+        <div class="chat-peer-meta">
+          <h2 id="chat-group-modal-title" class="card-title">Group</h2>
+          <p id="chat-group-modal-desc" class="muted"></p>
+        </div>
+      </div>
+
+      <div id="chat-group-invite-wrap" class="chat-group-invite-row hidden">
+        <span class="muted">Invite Code:</span>
+        <strong id="chat-group-invite-code" class="chat-invite-code"></strong>
+        <button id="chat-group-copy-code" type="button" class="btn btn-secondary btn-sm">Copy</button>
+      </div>
+
+      <form id="chat-group-edit-form" class="chat-group-edit-form hidden">
+        <div class="chat-group-edit-row">
+          <input id="chat-group-edit-emoji" class="input-field chat-emoji-input" type="text" maxlength="4" placeholder="💬" aria-label="Group emoji">
+          <input id="chat-group-edit-title" class="input-field" type="text" maxlength="48" placeholder="Group name" required>
+        </div>
+        <input id="chat-group-edit-desc" class="input-field" type="text" maxlength="160" placeholder="Group description">
+        <button id="chat-group-edit-save" type="submit" class="btn btn-secondary btn-sm">Save Group Info</button>
+      </form>
+
+      <div class="chat-group-members-label">Members</div>
+      <div id="chat-group-members-list" class="chat-group-members"></div>
+
+      <div class="compose-footer">
+        <button id="chat-group-leave-btn" type="button" class="btn btn-secondary btn-sm danger-text">Leave Group</button>
+        <button id="chat-group-close-btn" type="button" class="text-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
   <script src="/app.js"></script>
+  <script src="/chat.js"></script>
 </body>
 </html>

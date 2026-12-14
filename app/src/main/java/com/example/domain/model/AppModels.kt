@@ -21,7 +21,6 @@ data class NetworkSnapshot(
     val status: WifiConnectionStatus = WifiConnectionStatus.UNAVAILABLE,
     val ipv4Address: String? = null,
     val interfaceName: String? = null,
-    val isHotspotOrPrivate: Boolean = false,
 ) {
     val isReadyForLan: Boolean
         get() = status == WifiConnectionStatus.CONNECTED_WIFI && !ipv4Address.isNullOrBlank()
@@ -30,6 +29,7 @@ data class NetworkSnapshot(
 data class ServerState(
     val status: ServerStatus = ServerStatus.STOPPED,
     val port: Int = 8080,
+    val wsPort: Int? = null,
     val ipAddress: String? = null,
     val accessUrl: String? = null,
     val qrPayload: String? = null,
@@ -130,9 +130,9 @@ data class ClientSessionInfo(
     val requestCount: Long,
 )
 
-enum class NetworkMode {
-    WIFI,
-    HOTSPOT,
+enum class InterfaceMode {
+    FILE_SHARING,
+    CHAT,
 }
 
 data class AppSettings(
@@ -144,7 +144,7 @@ data class AppSettings(
     val customSessionToken: String = "",
     val sessionTimeoutMinutes: Int = 60,
     val keepScreenAwake: Boolean = false,
-    val networkMode: NetworkMode = NetworkMode.WIFI,
+    val interfaceMode: InterfaceMode = InterfaceMode.FILE_SHARING,
 ) {
     val maxUploadBytes: Long
         get() = maxUploadMb.toLong().coerceIn(10L, 4096L) * 1024L * 1024L

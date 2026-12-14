@@ -14,12 +14,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +41,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.domain.model.NetworkMode
+import com.example.chat.ChatNotificationHelper
+import com.example.chat.model.ChatParticipant
+import com.example.chat.model.ConversationType
+import com.example.domain.model.InterfaceMode
+import com.example.ui.chat.ChatControlPanelScreen
+import com.example.ui.chat.ChatDashboardScreen
+import com.example.ui.chat.CreateGroupDialog
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.FilesFilter
@@ -64,6 +73,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val DEVICES = "devices"
     const val ABOUT = "about"
+    const val CHAT_CONTROLS = "chat_controls"
 }
 
 private data class SharePayload(
@@ -74,18 +84,22 @@ private data class SharePayload(
 class MainActivity : ComponentActivity() {
 
     private val _incomingShare = MutableStateFlow<SharePayload?>(null)
+    private val _deepLinkConversationId = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) {
             captureShareIntent(intent)
+            captureChatDeepLink(intent)
         }
         setContent {
             LocalShareTheme {
                 LocalShareRoot(
                     incomingShareFlow = _incomingShare.asStateFlow(),
                     onConsumeIncomingShare = { _incomingShare.value = null },
+                    deepLinkConversationFlow = _deepLinkConversationId.asStateFlow(),
+                    onConsumeDeepLinkConversation = { _deepLinkConversationId.value = null },
                 )
             }
         }
@@ -95,11 +109,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareIntent(intent)
+        captureChatDeepLink(intent)
     }
 
     private fun captureShareIntent(intent: Intent?) {
         val payload = extractSharePayload(intent) ?: return
         _incomingShare.value = payload
+    }
+
+    private fun captureChatDeepLink(intent: Intent?) {
+        val convId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_CONVERSATION_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return
+        _deepLinkConversationId.value = convId
     }
 
     private fun extractSharePayload(intent: Intent?): SharePayload? {
@@ -132,19 +155,21 @@ class MainActivity : ComponentActivity() {
 private fun LocalShareRoot(
     incomingShareFlow: StateFlow<SharePayload?>,
     onConsumeIncomingShare: () -> Unit,
+    deepLinkConversationFlow: StateFlow<String?>,
+    onConsumeDeepLinkConversation: () -> Unit,
     viewModel: MainViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val clipboardManager = LocalClipboardManager.current
     val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
 
     val serverState by viewModel.serverState.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
-    val hotspotState by viewModel.hotspotState.collectAsStateWithLifecycle()
-    val hotspotSharingUrl by viewModel.hotspotSharingUrl.collectAsStateWithLifecycle()
     val qrBitmap by viewModel.qrBitmap.collectAsStateWithLifecycle()
-    val hotspotQrBitmap by viewModel.hotspotQrBitmap.collectAsStateWithLifecycle()
     val files by viewModel.files.collectAsStateWithLifecycle()
     val pendingUploads by viewModel.pendingUploads.collectAsStateWithLifecycle()
     val texts by viewModel.texts.collectAsStateWithLifecycle()
@@ -154,7 +179,36 @@ private fun LocalShareRoot(
     val deviceNames by viewModel.deviceNames.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
+    val chatConversations by viewModel.chatConversations.collectAsStateWithLifecycle()
+    val activeChatConversationId by viewModel.activeChatConversationId.collectAsStateWithLifecycle()
+    val chatTypingPeers by viewModel.chatTypingPeers.collectAsStateWithLifecycle()
+    val chatPreferences by viewModel.chatPreferences.collectAsStateWithLifecycle()
+    val wsConnectedCount by viewModel.wsConnectedCount.collectAsStateWithLifecycle()
+
     var showQrFullscreen by remember { mutableStateOf(false) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var knownGuestPeers by remember { mutableStateOf<List<ChatParticipant>>(emptyList()) }
+
+    LaunchedEffect(showCreateGroupDialog) {
+        if (showCreateGroupDialog) {
+            knownGuestPeers = viewModel.loadKnownGuestPeers()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setHostAppForeground(true)
+                Lifecycle.Event.ON_PAUSE -> viewModel.setHostAppForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setHostAppForeground(false)
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -192,16 +246,9 @@ private fun LocalShareRoot(
         }
     }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, settings.networkMode) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && settings.networkMode == NetworkMode.HOTSPOT) {
-                viewModel.refreshHotspotDetection()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+    LaunchedEffect(currentRoute, settings.interfaceMode) {
+        if (currentRoute != Routes.HOME || settings.interfaceMode != InterfaceMode.CHAT) {
+            viewModel.setActiveChatConversation(null)
         }
     }
 
@@ -216,6 +263,17 @@ private fun LocalShareRoot(
         val payload = incomingShare ?: return@LaunchedEffect
         viewModel.handleIncomingShare(payload.uris, payload.text)
         onConsumeIncomingShare()
+    }
+
+    val deepLinkConvId by deepLinkConversationFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(deepLinkConvId) {
+        val convId = deepLinkConvId ?: return@LaunchedEffect
+        if (settings.interfaceMode != InterfaceMode.CHAT) {
+            viewModel.updateInterfaceMode(InterfaceMode.CHAT)
+        }
+        navController.popBackStack(Routes.HOME, inclusive = false)
+        viewModel.setActiveChatConversation(convId)
+        onConsumeDeepLinkConversation()
     }
 
     NavHost(
@@ -247,54 +305,135 @@ private fun LocalShareRoot(
         },
     ) {
         composable(Routes.HOME) {
-            HomeScreen(
-                serverState = serverState,
-                networkSnapshot = networkState,
-                qrBitmap = qrBitmap,
-                networkMode = settings.networkMode,
-                hotspotState = hotspotState,
-                hotspotSharingUrl = hotspotSharingUrl,
-                hotspotQrBitmap = hotspotQrBitmap,
-                onRefreshHotspot = viewModel::refreshHotspotDetection,
-                files = files,
-                texts = texts,
-                pendingUploads = pendingUploads,
-                transfers = transfers,
-                sessions = sessions,
-                onStartServer = viewModel::startServer,
-                onStopServer = viewModel::stopServer,
-                onRestartServer = viewModel::restartServer,
-                onDismissError = viewModel::clearServerError,
-                onCancelTransfer = viewModel::cancelTransfer,
-                onClearFinishedTransfers = viewModel::clearFinishedTransfers,
-                onOpenFile = viewModel::openFile,
-                onShareFile = viewModel::shareFile,
-                onShareMarkedFiles = viewModel::shareFiles,
-                onExportFile = viewModel::exportReceivedFile,
-                onExportAllFiles = { uri -> viewModel.exportAllFiles(uri) },
-                onDeleteAllFiles = { viewModel.deleteAllFiles() },
-                onDeleteMarkedFiles = viewModel::deleteFiles,
-                onTogglePinFile = viewModel::togglePinFile,
-                onToggleArchiveFile = viewModel::toggleArchiveFile,
-                onRenameFile = viewModel::renameFile,
-                onDeleteFile = viewModel::deleteFile,
-                onApprovePending = viewModel::approvePendingUpload,
-                onRejectPending = viewModel::rejectPendingUpload,
-                onTogglePinText = viewModel::togglePinText,
-                onToggleArchiveText = viewModel::toggleArchiveText,
-                onDeleteText = viewModel::deleteText,
-                onTextCopied = {
-                    Toast.makeText(context, "Copied text", Toast.LENGTH_SHORT).show()
-                },
-                onOpenDevices = { navController.navigate(Routes.DEVICES) },
-                onOpenSendScreen = { navController.navigate(Routes.SEND) },
-                onOpenReceiveScreen = { navController.navigate(Routes.RECEIVE) },
-                onOpenQrFullscreen = { showQrFullscreen = true },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                onUrlCopied = {
-                    Toast.makeText(context, "Access URL copied", Toast.LENGTH_SHORT).show()
-                },
-            )
+            AnimatedContent(
+                targetState = settings.interfaceMode,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                label = "home_interface_mode_switch",
+            ) { mode ->
+                when (mode) {
+                    InterfaceMode.FILE_SHARING -> HomeScreen(
+                        serverState = serverState,
+                        networkSnapshot = networkState,
+                        qrBitmap = qrBitmap,
+                        files = files,
+                        texts = texts,
+                        pendingUploads = pendingUploads,
+                        transfers = transfers,
+                        sessions = sessions,
+                        onStartServer = viewModel::startServer,
+                        onStopServer = viewModel::stopServer,
+                        onRestartServer = viewModel::restartServer,
+                        onDismissError = viewModel::clearServerError,
+                        onCancelTransfer = viewModel::cancelTransfer,
+                        onClearFinishedTransfers = viewModel::clearFinishedTransfers,
+                        onOpenFile = viewModel::openFile,
+                        onShareFile = viewModel::shareFile,
+                        onShareMarkedFiles = viewModel::shareFiles,
+                        onExportFile = viewModel::exportReceivedFile,
+                        onExportAllFiles = { uri -> viewModel.exportAllFiles(uri) },
+                        onDeleteAllFiles = { viewModel.deleteAllFiles() },
+                        onDeleteMarkedFiles = viewModel::deleteFiles,
+                        onTogglePinFile = viewModel::togglePinFile,
+                        onToggleArchiveFile = viewModel::toggleArchiveFile,
+                        onRenameFile = viewModel::renameFile,
+                        onDeleteFile = viewModel::deleteFile,
+                        onApprovePending = viewModel::approvePendingUpload,
+                        onRejectPending = viewModel::rejectPendingUpload,
+                        onTogglePinText = viewModel::togglePinText,
+                        onToggleArchiveText = viewModel::toggleArchiveText,
+                        onDeleteText = viewModel::deleteText,
+                        onTextCopied = {
+                            Toast.makeText(context, "Copied text", Toast.LENGTH_SHORT).show()
+                        },
+                        onOpenDevices = { navController.navigate(Routes.DEVICES) },
+                        onOpenSendScreen = { navController.navigate(Routes.SEND) },
+                        onOpenReceiveScreen = { navController.navigate(Routes.RECEIVE) },
+                        onOpenQrFullscreen = { showQrFullscreen = true },
+                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                        onUrlCopied = {
+                            Toast.makeText(context, "Access URL copied", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+
+                    InterfaceMode.CHAT -> ChatDashboardScreen(
+                        conversations = chatConversations,
+                        activeConversationId = activeChatConversationId,
+                        typingPeers = chatTypingPeers,
+                        chatPreferences = chatPreferences,
+                        serverState = serverState,
+                        networkSnapshot = networkState,
+                        qrBitmap = qrBitmap,
+                        sessions = sessions,
+                        observeMessages = viewModel::observeMessages,
+                        observeParticipants = viewModel::observeParticipants,
+                        loadKnownGuestPeers = viewModel::loadKnownGuestPeers,
+                        hasOlderMessages = viewModel::hasOlderMessages,
+                        searchMessages = viewModel::searchChatMessages,
+                        onSelectConversation = viewModel::setActiveChatConversation,
+                        onStartServer = viewModel::startServer,
+                        onStopServer = viewModel::stopServer,
+                        onRestartServer = viewModel::restartServer,
+                        onOpenQrFullscreen = { showQrFullscreen = true },
+                        onUrlCopied = {
+                            Toast.makeText(context, "Access URL copied", Toast.LENGTH_SHORT).show()
+                        },
+                        onMessageCopied = {
+                            Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                        },
+                        onInviteCodeCopied = {
+                            Toast.makeText(context, "Invite code copied", Toast.LENGTH_SHORT).show()
+                        },
+                        onOpenDevices = { navController.navigate(Routes.DEVICES) },
+                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                        onOpenCreateGroup = { showCreateGroupDialog = true },
+                        onOpenChatControls = { navController.navigate(Routes.CHAT_CONTROLS) },
+                        onSendMessage = { convId, body, replyId, topic, silent, sched, online ->
+                            viewModel.sendHostChatMessage(
+                                conversationId = convId,
+                                body = body,
+                                replyToMessageId = replyId,
+                                topicName = topic,
+                                isSilent = silent,
+                                scheduledForMs = sched,
+                                sendWhenOnline = online,
+                            )
+                        },
+                        onSendSticker = { convId, stickerId, replyId, topic, silent ->
+                            viewModel.sendHostSticker(convId, stickerId, replyId, topic, silent)
+                        },
+                        onSendMediaUris = { convId, uris, caption, topic, viewOnce, replyId, silent, online ->
+                            viewModel.sendHostChatMediaUris(convId, uris, caption, viewOnce, replyId, topic, silent, online)
+                        },
+                        onSendVoiceNote = { convId, file, dur, replyId, topic, silent ->
+                            viewModel.sendHostVoiceNote(convId, file, dur, replyId, topic, silent)
+                        },
+                        onEditMessage = viewModel::editHostMessage,
+                        onDeleteMessage = viewModel::deleteHostMessage,
+                        onTogglePinMessage = viewModel::toggleHostPinMessage,
+                        onToggleReaction = viewModel::toggleHostReaction,
+                        onForwardMessages = viewModel::forwardHostMessages,
+                        onSetAutoDelete = viewModel::setChatAutoDelete,
+                        onMarkViewOnceViewed = viewModel::markViewOnceViewedByHost,
+                        onOpenOwnedMedia = viewModel::openOwnedMediaFile,
+                        onExportOwnedMedia = viewModel::exportOwnedMediaToUri,
+                        onTypingChanged = viewModel::setHostChatTyping,
+                        onMarkRead = viewModel::markChatRead,
+                        onSaveDraft = viewModel::saveChatDraft,
+                        onTogglePin = viewModel::togglePinChat,
+                        onToggleMute = viewModel::toggleMuteChat,
+                        onToggleArchive = viewModel::toggleArchiveChat,
+                        onToggleMarkUnread = viewModel::toggleMarkUnreadChat,
+                        onRenamePeer = viewModel::renameChatPeer,
+                        onDeleteConversation = viewModel::deleteChatConversation,
+                        onUpdateGroupInfo = viewModel::updateGroupInfo,
+                        onRegenerateInviteCode = viewModel::regenerateGroupInviteCode,
+                        onAddGroupMembers = viewModel::addGroupMembers,
+                        onSetMemberRole = viewModel::setGroupMemberRole,
+                        onSetMemberMuted = viewModel::setGroupMemberMuted,
+                        onRemoveMember = viewModel::removeGroupMember,
+                    )
+                }
+            }
         }
 
         composable(Routes.SEND) {
@@ -379,10 +518,7 @@ private fun LocalShareRoot(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 settings = settings,
-                hotspotState = hotspotState,
-                serverState = serverState,
-                onUpdateNetworkMode = viewModel::updateNetworkMode,
-                onRefreshHotspot = viewModel::refreshHotspotDetection,
+                onUpdateInterfaceMode = viewModel::updateInterfaceMode,
                 onUpdatePort = viewModel::updatePort,
                 onUpdateDeviceName = viewModel::updateDeviceName,
                 onUpdateMaxUploadMb = viewModel::updateMaxUploadMb,
@@ -392,7 +528,24 @@ private fun LocalShareRoot(
                 onUpdateSessionTimeout = viewModel::updateSessionTimeout,
                 onUpdateKeepScreenAwake = viewModel::updateKeepScreenAwake,
                 onClearTemporaryFiles = viewModel::clearTemporaryFiles,
+                onOpenChatControls = { navController.navigate(Routes.CHAT_CONTROLS) },
                 onOpenAbout = { navController.navigate(Routes.ABOUT) },
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.CHAT_CONTROLS) {
+            ChatControlPanelScreen(
+                preferences = chatPreferences,
+                defaultDeviceName = settings.deviceName.ifBlank { "Host" },
+                serverState = serverState,
+                wsConnectedCount = wsConnectedCount,
+                conversationCount = chatConversations.count { !it.isArchived },
+                activeGroupCount = chatConversations.count { it.type == ConversationType.GROUP && !it.isArchived },
+                onUpdatePreferences = viewModel::updateChatPreferences,
+                onBroadcastAnnouncement = viewModel::broadcastChatAnnouncement,
+                onOpenCreateGroup = { showCreateGroupDialog = true },
+                onClearAllHistory = viewModel::clearAllChatHistory,
                 onBack = { navController.popBackStack() },
             )
         }
@@ -408,7 +561,6 @@ private fun LocalShareRoot(
                 sessions = sessions,
                 blockedIps = blockedIps,
                 deviceNames = deviceNames,
-                isHotspot = settings.networkMode == NetworkMode.HOTSPOT || networkState.isHotspotOrPrivate,
                 onRenameDevice = viewModel::renameDevice,
                 onDisconnectDevice = viewModel::disconnectDevice,
                 onBlockIp = viewModel::blockDeviceIp,
@@ -418,19 +570,26 @@ private fun LocalShareRoot(
         }
     }
 
+    if (showCreateGroupDialog) {
+        CreateGroupDialog(
+            knownGuests = knownGuestPeers,
+            onDismiss = { showCreateGroupDialog = false },
+            onCreateGroup = { title, description, emoji, members ->
+                showCreateGroupDialog = false
+                viewModel.createChatGroup(title, description, emoji, members) { created ->
+                    navController.popBackStack(Routes.HOME, inclusive = false)
+                    viewModel.setActiveChatConversation(created.id)
+                }
+            },
+        )
+    }
+
     if (showQrFullscreen) {
-        val isHotspotMode = settings.networkMode == NetworkMode.HOTSPOT
-        val useRunningHotspotServer = isHotspotMode &&
-            serverState.isActiveOrPrepared &&
-            !serverState.accessUrl.isNullOrBlank()
-        val activeQrBitmap = if (!isHotspotMode || useRunningHotspotServer) qrBitmap else hotspotQrBitmap
-        val activeQrData = if (!isHotspotMode || useRunningHotspotServer) serverState.qrPayload else hotspotSharingUrl
-        val activeCopyUrl = if (!isHotspotMode || useRunningHotspotServer) serverState.accessUrl else hotspotSharingUrl
         QrFullscreenDialog(
-            qrBitmap = activeQrBitmap,
-            qrData = activeQrData,
+            qrBitmap = qrBitmap,
+            qrData = serverState.qrPayload,
             onCopyUrl = {
-                activeCopyUrl?.let { url ->
+                serverState.accessUrl?.let { url ->
                     clipboardManager.setText(AnnotatedString(url))
                     Toast.makeText(context, "Access URL copied", Toast.LENGTH_SHORT).show()
                 }

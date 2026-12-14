@@ -9,7 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AppSettings
-import com.example.domain.model.NetworkMode
+import com.example.domain.model.InterfaceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -26,12 +26,12 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_SESSION_TOKEN = stringPreferencesKey("custom_session_token")
         val SESSION_TIMEOUT_MIN = intPreferencesKey("session_timeout_minutes")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
-        val NETWORK_MODE = stringPreferencesKey("network_mode")
+        val INTERFACE_MODE = stringPreferencesKey("interface_mode")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
-        val rawMode = prefs[Keys.NETWORK_MODE]
-        val mode = NetworkMode.entries.firstOrNull { it.name == rawMode } ?: NetworkMode.WIFI
+        val rawMode = prefs[Keys.INTERFACE_MODE]
+        val mode = InterfaceMode.entries.firstOrNull { it.name == rawMode } ?: InterfaceMode.FILE_SHARING
         AppSettings(
             port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
             deviceName = prefs[Keys.DEVICE_NAME]?.takeIf { it.isNotBlank() }
@@ -42,7 +42,7 @@ class SettingsRepository(private val context: Context) {
             customSessionToken = prefs[Keys.CUSTOM_SESSION_TOKEN]?.trim().orEmpty(),
             sessionTimeoutMinutes = (prefs[Keys.SESSION_TIMEOUT_MIN] ?: 60).coerceIn(5, 720),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
-            networkMode = mode,
+            interfaceMode = mode,
         )
     }
 
@@ -82,7 +82,7 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.KEEP_SCREEN_AWAKE] = keepAwake }
     }
 
-    suspend fun updateNetworkMode(mode: NetworkMode) {
-        context.dataStore.edit { it[Keys.NETWORK_MODE] = mode.name }
+    suspend fun updateInterfaceMode(mode: InterfaceMode) {
+        context.dataStore.edit { it[Keys.INTERFACE_MODE] = mode.name }
     }
 }

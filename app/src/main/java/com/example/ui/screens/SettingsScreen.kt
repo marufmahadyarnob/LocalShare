@@ -22,15 +22,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,12 +71,8 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.domain.model.AppSettings
-import com.example.domain.model.NetworkMode
-import com.example.domain.model.ServerState
-import com.example.network.HotspotDetectionStatus
-import com.example.network.HotspotNetworkState
+import com.example.domain.model.InterfaceMode
 import com.example.security.SecurityValidator
-import com.example.ui.components.HotspotDiagnosticsSection
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -92,10 +88,7 @@ import com.example.ui.theme.WarningAmber
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
-    hotspotState: HotspotNetworkState = HotspotNetworkState(),
-    serverState: ServerState = ServerState(),
-    onUpdateNetworkMode: (NetworkMode) -> Unit = {},
-    onRefreshHotspot: () -> Unit = {},
+    onUpdateInterfaceMode: (InterfaceMode) -> Unit = {},
     onUpdatePort: (Int) -> Unit,
     onUpdateDeviceName: (String) -> Unit,
     onUpdateMaxUploadMb: (Int) -> Unit,
@@ -105,6 +98,7 @@ fun SettingsScreen(
     onUpdateSessionTimeout: (Int) -> Unit,
     onUpdateKeepScreenAwake: (Boolean) -> Unit,
     onClearTemporaryFiles: () -> Unit,
+    onOpenChatControls: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onBack: () -> Unit,
 ) {
@@ -158,128 +152,46 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 item {
-                    SettingsCard(title = "Network Mode") {
+                    SettingsCard(title = "Interface Mode") {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             SelectChip(
-                                selected = settings.networkMode == NetworkMode.WIFI,
-                                label = "Wi-Fi Mode",
-                                icon = Icons.Rounded.Wifi,
-                                tag = "network_mode_wifi_chip",
-                                onClick = { onUpdateNetworkMode(NetworkMode.WIFI) },
+                                selected = settings.interfaceMode == InterfaceMode.FILE_SHARING,
+                                label = "File Sharing",
+                                icon = Icons.Rounded.FolderOpen,
+                                tag = "interface_mode_file_sharing_chip",
+                                onClick = { onUpdateInterfaceMode(InterfaceMode.FILE_SHARING) },
                             )
                             SelectChip(
-                                selected = settings.networkMode == NetworkMode.HOTSPOT,
-                                label = "Hotspot Mode",
-                                icon = Icons.Rounded.WifiTethering,
-                                tag = "network_mode_hotspot_chip",
-                                onClick = { onUpdateNetworkMode(NetworkMode.HOTSPOT) },
+                                selected = settings.interfaceMode == InterfaceMode.CHAT,
+                                label = "Chat Mode",
+                                icon = Icons.Rounded.Forum,
+                                tag = "interface_mode_chat_chip",
+                                onClick = { onUpdateInterfaceMode(InterfaceMode.CHAT) },
                             )
                         }
-                        if (settings.networkMode == NetworkMode.WIFI) {
-                            Text(
-                                text = "Uses your connected Wi-Fi network (default).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SecondaryText,
-                            )
-                        }
-                        AnimatedVisibility(visible = settings.networkMode == NetworkMode.HOTSPOT) {
-                            Surface(
+                        Text(
+                            text = if (settings.interfaceMode == InterfaceMode.CHAT) {
+                                "Real-time Wi-Fi messaging for Host and browser Guests. All existing File Sharing data remains preserved."
+                            } else {
+                                "Wi-Fi file sharing, ZIP downloads, previews, and quick text snippets."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                        )
+                        AnimatedVisibility(visible = settings.interfaceMode == InterfaceMode.CHAT) {
+                            OutlinedButton(
+                                onClick = onOpenChatControls,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("settings_hotspot_panel"),
+                                    .height(46.dp)
+                                    .testTag("settings_open_chat_controls_button"),
                                 shape = RoundedCornerShape(14.dp),
-                                color = MidnightBackground,
-                                border = BorderStroke(1.dp, BorderSlate),
+                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (hotspotState.isReadyForHotspot && hotspotState.ipv4Address != null) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "Detected IP: ${hotspotState.ipv4Address}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = SuccessGreen,
-                                            )
-                                            if (!hotspotState.interfaceName.isNullOrBlank()) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = MidnightElevatedSurface,
-                                                    border = BorderStroke(1.dp, BorderSlate),
-                                                ) {
-                                                    Text(
-                                                        text = hotspotState.interfaceName,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = SecondaryText,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        Text(
-                                            text = hotspotState.statusReason,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = when (hotspotState.status) {
-                                                HotspotDetectionStatus.STARTING -> WarningAmber
-                                                HotspotDetectionStatus.IP_UNAVAILABLE,
-                                                HotspotDetectionStatus.AIRPLANE_MODE,
-                                                HotspotDetectionStatus.ERROR,
-                                                -> ErrorRed
-                                                else -> PrimaryText
-                                            },
-                                        )
-                                    }
-                                    Text(
-                                        text = "Turn on Android Mobile Hotspot manually in system settings. Devices connected to your Hotspot can open LocalShare directly in their browser.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SecondaryText,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { openSystemHotspotSettings(context) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("settings_open_hotspot_button"),
-                                            shape = RoundedCornerShape(14.dp),
-                                            border = BorderStroke(1.dp, BorderSlate),
-                                        ) {
-                                            Text(
-                                                text = "Hotspot Settings",
-                                                color = PrimaryText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = onRefreshHotspot,
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("settings_refresh_hotspot_button"),
-                                        ) {
-                                            Text("Refresh", color = ElectricBlue)
-                                        }
-                                    }
-                                    HotspotDiagnosticsSection(
-                                        hotspotState = hotspotState,
-                                        serverState = serverState,
-                                        configuredPort = settings.port,
-                                        onRefreshHotspot = onRefreshHotspot,
-                                    )
-                                }
+                                Text("Open Chat Control Panel", color = ElectricBlue)
                             }
                         }
                     }
@@ -355,7 +267,7 @@ fun SettingsScreen(
 
                             Button(
                                 onClick = {
-                                    if (isPortValid && parsedPort != null) {
+                                    if (parsedPort != null && isPortValid) {
                                         onUpdatePort(parsedPort)
                                     }
                                 },
@@ -624,7 +536,7 @@ fun SettingsScreen(
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Chat,
+                                    imageVector = Icons.AutoMirrored.Rounded.Chat,
                                     contentDescription = null,
                                     tint = SuccessGreen,
                                     modifier = Modifier.size(16.dp),

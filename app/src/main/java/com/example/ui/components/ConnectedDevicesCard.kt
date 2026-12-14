@@ -36,7 +36,6 @@ import com.example.ui.theme.SuccessGreen
 @Composable
 fun ConnectedDevicesCard(
     sessions: List<ClientSessionInfo>,
-    isHotspot: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -100,11 +99,7 @@ fun ConnectedDevicesCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (isHotspot) {
-                            "No connected browsers • Hotspot LAN ready"
-                        } else {
-                            "No connected browsers"
-                        },
+                        text = "No connected browsers",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SecondaryText,
                     )

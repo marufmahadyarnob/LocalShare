@@ -14,6 +14,9 @@
     status: {
       running: false,
       deviceName: "Android Host",
+      interfaceMode: "FILE_SHARING",
+      wsRunning: false,
+      wsPort: null,
       maxUploadMb: 512,
       maxUploadBytes: 512 * 1024 * 1024,
       requireUploadApproval: false,
@@ -36,6 +39,8 @@
   };
 
   const els = {
+    fileSharingRoot: document.getElementById("file-sharing-root"),
+    chatRoot: document.getElementById("chat-root"),
     authGate: document.getElementById("auth-gate"),
     authForm: document.getElementById("auth-form"),
     tokenInput: document.getElementById("token-input"),
@@ -377,6 +382,7 @@
       if (!statusRes.ok) throw new Error("Server unavailable");
       const statusData = await statusRes.json();
       state.status = statusData;
+      applyInterfaceMode(statusData.interfaceMode || "FILE_SHARING", statusData);
       setStatus(Boolean(statusData.running));
       setGlobalError("");
       els.hostDeviceName.textContent = statusData.deviceName || "Android Host";
@@ -1610,6 +1616,39 @@
       }
     });
   }
+
+  function applyInterfaceMode(mode, statusData = null) {
+    const isChat = mode === "CHAT";
+    state.status.interfaceMode = isChat ? "CHAT" : "FILE_SHARING";
+    if (els.fileSharingRoot) {
+      els.fileSharingRoot.classList.toggle("hidden", isChat);
+    }
+    if (els.chatRoot) {
+      els.chatRoot.classList.toggle("hidden", !isChat);
+    }
+    document.body.classList.toggle("chat-mode-active", isChat);
+    if (window.LocalShareChat) {
+      if (isChat) {
+        window.LocalShareChat.activate({
+          statusData: statusData || state.status,
+          sessionToken: state.sessionToken,
+        });
+      } else {
+        window.LocalShareChat.deactivate();
+      }
+    }
+  }
+
+  window.LocalShareApp = {
+    apiFetch,
+    showToast,
+    copyTextSafe,
+    applyInterfaceMode,
+    refreshStatus: fetchAllData,
+    getSessionToken: () => state.sessionToken,
+    getStatus: () => state.status,
+    renderSafeTextContent,
+  };
 
   bindEvents();
   bootstrap();

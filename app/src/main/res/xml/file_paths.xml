@@ -3,7 +3,13 @@
     <files-path
         name="shared_uploads"
         path="shared_uploads/" />
+    <files-path
+        name="chat_media"
+        path="chat_media/" />
     <cache-path
         name="upload_tmp"
         path="upload_tmp/" />
+    <cache-path
+        name="chat_tmp"
+        path="chat_tmp/" />
 </paths>

@@ -73,7 +73,6 @@ fun ConnectedDevicesScreen(
     sessions: List<ClientSessionInfo>,
     blockedIps: List<String>,
     deviceNames: Map<String, String>,
-    isHotspot: Boolean,
     onRenameDevice: (String, String) -> Unit,
     onDisconnectDevice: (String) -> Unit,
     onBlockIp: (String) -> Unit,
@@ -125,24 +124,6 @@ fun ConnectedDevicesScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (isHotspot) {
-                    item {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            color = ElectricBlue.copy(alpha = 0.10f),
-                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.30f)),
-                        ) {
-                            Text(
-                                text = "Hotspot / Private LAN mode active",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ElectricBlue,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            )
-                        }
-                    }
-                }
-
                 item {
                     Text(
                         text = "Active Clients",

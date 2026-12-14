@@ -1,6 +1,14 @@
 package com.example.server
 
 import android.content.Context
+import com.example.chat.ChatManager
+import com.example.chat.model.ChatIds
+import com.example.chat.model.ChatMessageType
+import com.example.chat.model.ChatStickers
+import com.example.chat.model.ParticipantRole
+import com.example.chat.model.SenderRole
+import com.example.chat.storage.ChatMediaStorage
+import com.example.chat.ws.LocalChatWebSocketServer
 import com.example.domain.model.AppSettings
 import com.example.domain.model.SharedFileItem
 import com.example.domain.model.SharedTextItem
@@ -14,6 +22,7 @@ import com.example.storage.FileManager
 import com.example.storage.TextShareRepository
 import com.example.transfer.TransferManager
 import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +53,9 @@ class LocalShareHttpServer(
     private val textShareRepository: TextShareRepository,
     private val transferManager: TransferManager,
     private val settingsProvider: () -> AppSettings,
+    private val chatManager: ChatManager? = null,
+    private val chatMediaStorage: ChatMediaStorage? = null,
+    private val wsServerProvider: () -> LocalChatWebSocketServer? = { null },
 ) : NanoHTTPD(null, port) {
 
     private val startedAtMs = System.currentTimeMillis()
@@ -155,10 +167,14 @@ class LocalShareHttpServer(
                 val activeTransfers = transferManager.transfers.value.count {
                     it.status == TransferStatus.IN_PROGRESS
                 }
+                val wsServer = wsServerProvider()
                 val payload = JSONObject()
                     .put("running", isAlive)
                     .put("deviceName", settings.deviceName)
                     .put("port", listeningPort)
+                    .put("interfaceMode", settings.interfaceMode.name)
+                    .put("wsRunning", wsServer?.isAlive == true)
+                    .put("wsPort", wsServer?.listeningPort ?: JSONObject.NULL)
                     .put("maxUploadBytes", settings.maxUploadBytes)
                     .put("maxUploadMb", settings.maxUploadMb)
                     .put("requireUploadApproval", settings.requireUploadApproval)
@@ -167,6 +183,10 @@ class LocalShareHttpServer(
                     .put("activeSessions", sessionManager.activeSessions.value.size)
                     .put("uptimeMs", System.currentTimeMillis() - startedAtMs)
                 jsonOk(payload)
+            }
+
+            uri.startsWith("/api/chat/") -> {
+                routeChatApi(session, uri, method, remoteIp, settings)
             }
 
             uri == "/api/files" && method == Method.GET -> {
@@ -622,9 +642,10 @@ class LocalShareHttpServer(
                     failedMessage = e.message ?: "Archive interrupted"
                 } finally {
                     runCatching { pipedOut.close() }
+                    val errMsg = failedMessage
                     when {
                         control.cancelled.get() -> transferManager.cancelTransfer(control.id)
-                        failedMessage != null -> transferManager.failTransfer(control.id, failedMessage!!)
+                        errMsg != null -> transferManager.failTransfer(control.id, errMsg)
                         else -> transferManager.completeTransfer(control.id, bytesWrittenFromSources)
                     }
                     transferSemaphore.release()
@@ -752,11 +773,721 @@ class LocalShareHttpServer(
         }
     }
 
+    private fun routeChatApi(
+        session: IHTTPSession,
+        uri: String,
+        method: Method,
+        remoteIp: String,
+        settings: AppSettings,
+    ): Response {
+        val manager = chatManager ?: return jsonError(Response.Status.SERVICE_UNAVAILABLE, "Chat service unavailable")
+        val wsServer = wsServerProvider()
+
+        if (uri == "/api/chat/health" && method == Method.GET) {
+            return jsonOk(
+                JSONObject()
+                    .put("dbReady", true)
+                    .put("httpPort", listeningPort)
+                    .put("wsRunning", wsServer?.isAlive == true)
+                    .put("wsPort", wsServer?.listeningPort ?: JSONObject.NULL)
+                    .put("wsClients", wsServer?.connectedCount ?: 0)
+                    .put("interfaceMode", settings.interfaceMode.name),
+            )
+        }
+
+        if (uri == "/api/chat/stickers" && method == Method.GET) {
+            val arr = JSONArray()
+            ChatStickers.catalog.forEach { stk ->
+                arr.put(
+                    JSONObject()
+                        .put("id", stk.id)
+                        .put("emoji", stk.emoji)
+                        .put("label", stk.label)
+                        .put("accentHex", String.format("#%06X", stk.accentHex and 0xFFFFFF)),
+                )
+            }
+            return jsonOk(JSONObject().put("stickers", arr))
+        }
+
+        if (uri == "/api/chat/bootstrap" && method == Method.GET) {
+            val rawGuestId = session.parameters["guestId"]?.firstOrNull()
+                ?: session.parameters["peerId"]?.firstOrNull()
+            val rawGuestName = session.parameters["guestName"]?.firstOrNull()
+            val primaryConv = runBlocking {
+                manager.registerOrResolveGuestSession(
+                    peerIdRaw = rawGuestId,
+                    guestNameRaw = rawGuestName,
+                    clientIp = remoteIp,
+                )
+            }
+            val peerId = primaryConv.peerId ?: ChatIds.sanitizePeerId(rawGuestId)
+            val list = runBlocking { manager.getConversationsForGuest(peerId) }
+            val hostName = manager.effectiveHostName()
+            val arr = JSONArray()
+            list.forEach {
+                arr.put(manager.conversationToJson(it, hostName = hostName, viewerPeerId = peerId))
+            }
+            return jsonOk(
+                JSONObject()
+                    .put("peerId", peerId)
+                    .put("guestName", primaryConv.title)
+                    .put("hostName", hostName)
+                    .put("hostAvatarEmoji", manager.preferences.value.hostAvatarEmoji)
+                    .put("interfaceMode", settings.interfaceMode.name)
+                    .put("wsRunning", wsServer?.isAlive == true)
+                    .put("wsPort", wsServer?.listeningPort ?: JSONObject.NULL)
+                    .put("maxUploadBytes", settings.maxUploadBytes)
+                    .put("maxUploadMb", settings.maxUploadMb)
+                    .put("primaryConversationId", primaryConv.id)
+                    .put("conversations", arr),
+            )
+        }
+
+        if (uri == "/api/chat/profile" && method == Method.POST) {
+            val bodyStr = readSmallBody(session, maxBytes = 8 * 1024)
+                ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid profile request")
+            val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                ?: return jsonError(Response.Status.BAD_REQUEST, "Malformed JSON")
+            val peerId = ChatIds.sanitizePeerId(json.optString("peerId", json.optString("guestId")))
+            if (peerId.isEmpty()) {
+                return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+            }
+            val guestName = ChatIds.sanitizeGuestName(json.optString("guestName"), fallback = "Guest")
+            val updated = runBlocking { manager.updateGuestProfile(peerId, guestName) }
+            return jsonOk(
+                JSONObject()
+                    .put("peerId", peerId)
+                    .put("guestName", updated?.title ?: guestName)
+                    .put("conversationId", updated?.id ?: ChatIds.directConversationId(peerId)),
+            )
+        }
+
+        if (uri == "/api/chat/groups/join" && method == Method.POST) {
+            val bodyStr = readSmallBody(session, maxBytes = 8 * 1024)
+                ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid join request")
+            val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                ?: return jsonError(Response.Status.BAD_REQUEST, "Malformed JSON")
+            val peerId = ChatIds.sanitizePeerId(json.optString("peerId", json.optString("guestId")))
+            val code = json.optString("inviteCode").trim().uppercase()
+            if (peerId.isEmpty() || code.isEmpty()) {
+                return jsonError(Response.Status.BAD_REQUEST, "peerId and inviteCode are required")
+            }
+            val fallbackName = sessionManager.activeSessions.value
+                .firstOrNull { it.clientIp == remoteIp }
+                ?.displayName
+                ?: "Guest"
+            val guestName = ChatIds.sanitizeGuestName(json.optString("guestName"), fallback = fallbackName)
+            val conv = runBlocking { manager.joinGroupByInviteCode(code, peerId, guestName, remoteIp) }
+                ?: return jsonError(Response.Status.FORBIDDEN, "Invalid invite code or unable to join group")
+            val participants = runBlocking { manager.getParticipants(conv.id) }
+            return jsonOk(
+                JSONObject()
+                    .put(
+                        "conversation",
+                        manager.conversationToJson(conv, hostName = manager.effectiveHostName(), viewerPeerId = peerId),
+                    )
+                    .put("participants", manager.participantsToJson(participants)),
+                Response.Status.CREATED,
+            )
+        }
+
+        if (uri == "/api/chat/conversations" && method == Method.GET) {
+            val peerId = ChatIds.sanitizePeerId(
+                session.parameters["peerId"]?.firstOrNull()
+                    ?: session.parameters["guestId"]?.firstOrNull(),
+            )
+            if (peerId.isEmpty()) {
+                return jsonError(Response.Status.BAD_REQUEST, "peerId query parameter required")
+            }
+            val list = runBlocking { manager.getConversationsForGuest(peerId) }
+            val hostName = manager.effectiveHostName()
+            val arr = JSONArray()
+            list.forEach {
+                arr.put(manager.conversationToJson(it, hostName = hostName, viewerPeerId = peerId))
+            }
+            return jsonOk(JSONObject().put("conversations", arr))
+        }
+
+        val attPrefix = "/api/chat/attachments/"
+        if (uri.startsWith(attPrefix)) {
+            val rest = uri.removePrefix(attPrefix)
+            val segments = rest.split('/').filter { it.isNotBlank() }
+            if (segments.isEmpty()) return jsonError(Response.Status.NOT_FOUND, "Attachment not found")
+            val attachmentId = segments[0].trim()
+            val action = segments.getOrNull(1)
+            val peerId = ChatIds.sanitizePeerId(
+                session.parameters["peerId"]?.firstOrNull()
+                    ?: session.headers["x-peer-id"],
+            )
+            if (peerId.isEmpty()) {
+                return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+            }
+
+            if (action == "view-once" && method == Method.POST && segments.size == 2) {
+                val updated = runBlocking { manager.markAttachmentViewOnceViewed(attachmentId, peerId) }
+                    ?: return jsonError(Response.Status.NOT_FOUND, "Attachment not found")
+                return jsonOk(
+                    JSONObject()
+                        .put("ok", true)
+                        .put("attachmentId", updated.id)
+                        .put("messageId", updated.messageId)
+                        .put("viewedByPeer", updated.viewedByPeer),
+                )
+            }
+
+            if (action == null && method == Method.GET && segments.size == 1) {
+                return handleChatAttachmentDownload(session, manager, attachmentId, peerId)
+            }
+        }
+
+        val msgPrefix = "/api/chat/messages/"
+        if (uri.startsWith(msgPrefix) && method == Method.POST) {
+            val rest = uri.removePrefix(msgPrefix)
+            val segments = rest.split('/').filter { it.isNotBlank() }
+            if (segments.size == 2) {
+                val messageId = segments[0].trim()
+                val action = segments[1]
+                val bodyStr = readSmallBody(session, maxBytes = 64 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull() ?: JSONObject()
+                val peerId = ChatIds.sanitizePeerId(
+                    json.optString("peerId").takeIf { it.isNotBlank() }
+                        ?: session.parameters["peerId"]?.firstOrNull(),
+                )
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+
+                return when (action) {
+                    "edit" -> {
+                        val updated = runBlocking { manager.editMessage(messageId, peerId, json.optString("body")) }
+                            ?: return jsonError(Response.Status.FORBIDDEN, "Unable to edit message")
+                        jsonOk(JSONObject().put("message", manager.messageToJson(updated)))
+                    }
+                    "delete" -> {
+                        val mode = json.optString("mode", "self").lowercase()
+                        val updated = runBlocking {
+                            if (mode == "everyone") manager.deleteMessageForEveryone(messageId, peerId)
+                            else manager.deleteMessageForSelf(messageId, peerId)
+                        } ?: return jsonError(Response.Status.FORBIDDEN, "Unable to delete message")
+                        jsonOk(JSONObject().put("ok", true).put("message", manager.messageToJson(updated)))
+                    }
+                    "react" -> {
+                        val allowed = runBlocking { manager.canPeerAccessMessage(messageId, peerId) }
+                        if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Unauthorized message")
+                        val emoji = json.optString("emoji").trim()
+                        val actorName = ChatIds.sanitizeGuestName(json.optString("actorName"), fallback = "Guest")
+                        val updated = runBlocking { manager.toggleReaction(messageId, peerId, actorName, emoji) }
+                            ?: return jsonError(Response.Status.BAD_REQUEST, "Unable to toggle reaction")
+                        jsonOk(JSONObject().put("message", manager.messageToJson(updated)))
+                    }
+                    "pin" -> {
+                        val allowed = runBlocking { manager.canPeerAccessMessage(messageId, peerId) }
+                        if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Unauthorized message")
+                        val desired = if (json.has("isPinned")) json.optBoolean("isPinned") else null
+                        val updated = runBlocking { manager.togglePinMessage(messageId, desired) }
+                            ?: return jsonError(Response.Status.NOT_FOUND, "Message not found")
+                        jsonOk(JSONObject().put("message", manager.messageToJson(updated)))
+                    }
+                    else -> jsonError(Response.Status.NOT_FOUND, "Message action not found")
+                }
+            }
+        }
+
+        val convPrefix = "/api/chat/conversations/"
+        if (uri.startsWith(convPrefix)) {
+            val rest = uri.removePrefix(convPrefix)
+            val segments = rest.split('/').filter { it.isNotBlank() }
+            if (segments.isEmpty()) {
+                return jsonError(Response.Status.NOT_FOUND, "Conversation not found")
+            }
+            val convId = runCatching { URLDecoder.decode(segments[0], "UTF-8") }.getOrElse { segments[0] }
+            if (convId.isBlank() || convId.contains("..")) {
+                return jsonError(Response.Status.BAD_REQUEST, "Invalid conversation ID")
+            }
+            val action = segments.getOrNull(1)
+
+            if (action == "messages" && method == Method.GET && segments.size == 2) {
+                val peerId = ChatIds.sanitizePeerId(
+                    session.parameters["peerId"]?.firstOrNull()
+                        ?: session.parameters["guestId"]?.firstOrNull(),
+                )
+                if (peerId.isEmpty()) {
+                    return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                }
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) {
+                    return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                }
+                val limit = session.parameters["limit"]?.firstOrNull()?.toIntOrNull()?.coerceIn(1, 200) ?: 40
+                val before = session.parameters["before"]?.firstOrNull()?.toLongOrNull()
+                val messages = runBlocking { manager.getMessagesPage(convId, before, limit, viewerPeerId = peerId) }
+                val pinned = runBlocking { manager.getPinnedMessages(convId, viewerPeerId = peerId) }
+                val arr = JSONArray()
+                messages.forEach { arr.put(manager.messageToJson(it)) }
+                val pinnedArr = JSONArray()
+                pinned.forEach { pinnedArr.put(manager.messageToJson(it)) }
+                return jsonOk(
+                    JSONObject()
+                        .put("conversationId", convId)
+                        .put("hasMore", messages.size >= limit)
+                        .put("messages", arr)
+                        .put("pinnedMessages", pinnedArr),
+                )
+            }
+
+            if (action == "search" && method == Method.GET && segments.size == 2) {
+                val peerId = ChatIds.sanitizePeerId(session.parameters["peerId"]?.firstOrNull())
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                val q = session.parameters["q"]?.firstOrNull().orEmpty()
+                val matches = runBlocking { manager.searchMessages(convId, q, viewerPeerId = peerId) }
+                val arr = JSONArray()
+                matches.forEach { arr.put(manager.messageToJson(it)) }
+                return jsonOk(JSONObject().put("conversationId", convId).put("messages", arr))
+            }
+
+            if (action == "pinned" && method == Method.GET && segments.size == 2) {
+                val peerId = ChatIds.sanitizePeerId(session.parameters["peerId"]?.firstOrNull())
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                val pinned = runBlocking { manager.getPinnedMessages(convId, viewerPeerId = peerId) }
+                val arr = JSONArray()
+                pinned.forEach { arr.put(manager.messageToJson(it)) }
+                return jsonOk(JSONObject().put("conversationId", convId).put("messages", arr))
+            }
+
+            if (action == "upload" && method == Method.POST && segments.size == 2) {
+                return handleChatMediaUpload(session, manager, convId, remoteIp, settings)
+            }
+
+            if (action == "forward" && method == Method.POST && segments.size == 2) {
+                val bodyStr = readSmallBody(session, maxBytes = 16 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull() ?: JSONObject()
+                val peerId = ChatIds.sanitizePeerId(json.optString("peerId"))
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                if (runBlocking { manager.isPeerMuted(convId, peerId) }) {
+                    return jsonError(Response.Status.FORBIDDEN, "You are muted in this group")
+                }
+                val arr = json.optJSONArray("messageIds") ?: JSONArray()
+                val ids = buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }
+                }
+                val senderName = ChatIds.sanitizeGuestName(json.optString("senderName"), fallback = "Guest")
+                val forwarded = runBlocking {
+                    manager.forwardMessages(ids, convId, peerId, senderName, SenderRole.GUEST)
+                }
+                val outArr = JSONArray().apply { forwarded.forEach { put(manager.messageToJson(it)) } }
+                return jsonOk(JSONObject().put("messages", outArr), Response.Status.CREATED)
+            }
+
+            if (action == "auto-delete" && method == Method.POST && segments.size == 2) {
+                val bodyStr = readSmallBody(session, maxBytes = 4 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull() ?: JSONObject()
+                val peerId = ChatIds.sanitizePeerId(
+                    json.optString("peerId").takeIf { it.isNotBlank() }
+                        ?: session.parameters["peerId"]?.firstOrNull(),
+                )
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                val seconds = json.optInt("autoDeleteSeconds", 0).coerceAtLeast(0)
+                val updated = runBlocking { manager.setConversationAutoDelete(convId, seconds) }
+                    ?: return jsonError(Response.Status.NOT_FOUND, "Conversation not found")
+                return jsonOk(
+                    JSONObject().put(
+                        "conversation",
+                        manager.conversationToJson(updated, hostName = settings.deviceName, viewerPeerId = peerId),
+                    ),
+                )
+            }
+
+            if (action == "read" && method == Method.POST && segments.size == 2) {
+                val bodyStr = readSmallBody(session, maxBytes = 8 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val peerId = ChatIds.sanitizePeerId(
+                    json?.optString("peerId")?.takeIf { it.isNotBlank() }
+                        ?: json?.optString("guestId")?.takeIf { it.isNotBlank() }
+                        ?: session.parameters["peerId"]?.firstOrNull(),
+                )
+                if (peerId.isEmpty()) {
+                    return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                }
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) {
+                    return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                }
+                val upToMs = json?.optLong("upToCreatedAtMs", System.currentTimeMillis()) ?: System.currentTimeMillis()
+                runBlocking { manager.markConversationReadByGuest(convId, peerId, upToMs) }
+                return jsonOk(JSONObject().put("ok", true).put("conversationId", convId))
+            }
+
+            if (action in setOf("pin", "archive", "mute", "unread") && method == Method.POST && segments.size == 2) {
+                val bodyStr = readSmallBody(session, maxBytes = 4 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val peerId = ChatIds.sanitizePeerId(
+                    json?.optString("peerId")?.takeIf { it.isNotBlank() }
+                        ?: session.parameters["peerId"]?.firstOrNull(),
+                )
+                if (peerId.isEmpty()) {
+                    return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                }
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) {
+                    return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                }
+                val updated = runBlocking {
+                    when (action) {
+                        "pin" -> manager.togglePinConversation(convId)
+                        "archive" -> manager.toggleArchiveConversation(convId)
+                        "mute" -> manager.toggleMuteConversation(convId)
+                        "unread" -> manager.toggleMarkUnread(convId)
+                        else -> null
+                    }
+                } ?: return jsonError(Response.Status.NOT_FOUND, "Conversation not found")
+                return jsonOk(
+                    JSONObject().put(
+                        "conversation",
+                        manager.conversationToJson(updated, hostName = settings.deviceName, viewerPeerId = peerId),
+                    ),
+                )
+            }
+
+            if (action == "participants" && method == Method.GET && segments.size == 2) {
+                val peerId = ChatIds.sanitizePeerId(session.parameters["peerId"]?.firstOrNull())
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                val conv = runBlocking { manager.conversations.value.firstOrNull { it.id == convId } }
+                    ?: return jsonError(Response.Status.NOT_FOUND, "Conversation not found")
+                val participants = runBlocking { manager.getParticipants(convId) }
+                val myRole = runBlocking { manager.getParticipantRole(convId, peerId) } ?: ParticipantRole.MEMBER
+                val amMuted = runBlocking { manager.isPeerMuted(convId, peerId) }
+                return jsonOk(
+                    JSONObject()
+                        .put(
+                            "conversation",
+                            manager.conversationToJson(conv, hostName = manager.effectiveHostName(), viewerPeerId = peerId),
+                        )
+                        .put("participants", manager.participantsToJson(participants))
+                        .put("myRole", myRole.name)
+                        .put("amMuted", amMuted),
+                )
+            }
+
+            if (action == "leave" && method == Method.POST && segments.size == 2) {
+                val bodyStr = readSmallBody(session, maxBytes = 4 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val peerId = ChatIds.sanitizePeerId(
+                    json?.optString("peerId")?.takeIf { it.isNotBlank() }
+                        ?: session.parameters["peerId"]?.firstOrNull(),
+                )
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val guestName = ChatIds.sanitizeGuestName(json?.optString("guestName"), fallback = "Guest")
+                runBlocking {
+                    manager.removeGroupMember(
+                        conversationId = convId,
+                        actorId = peerId,
+                        actorName = guestName,
+                        targetPeerId = peerId,
+                        blockRejoin = false,
+                        leftVoluntarily = true,
+                    )
+                } ?: return jsonError(Response.Status.FORBIDDEN, "Unable to leave group")
+                return jsonOk(JSONObject().put("ok", true).put("conversationId", convId))
+            }
+
+            if (action == "group" && method == Method.POST && segments.size == 2) {
+                val bodyStr = readSmallBody(session, maxBytes = 8 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull() ?: JSONObject()
+                val peerId = ChatIds.sanitizePeerId(json.optString("peerId"))
+                if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                val actorName = ChatIds.sanitizeGuestName(json.optString("actorName"), fallback = "Admin")
+                val title = json.optString("title")
+                val description = json.optString("description")
+                val avatarEmoji = json.optString("avatarEmoji").takeIf { it.isNotBlank() }
+                val updated = runBlocking {
+                    manager.updateGroupInfo(convId, peerId, actorName, title, description, avatarEmoji)
+                } ?: return jsonError(Response.Status.FORBIDDEN, "Not authorized to edit group")
+                return jsonOk(
+                    JSONObject().put(
+                        "conversation",
+                        manager.conversationToJson(updated, hostName = manager.effectiveHostName(), viewerPeerId = peerId),
+                    ),
+                )
+            }
+
+            if (action == "members" && method == Method.POST && segments.size == 4) {
+                val targetPeerId = ChatIds.sanitizePeerId(
+                    runCatching { URLDecoder.decode(segments[2], "UTF-8") }.getOrElse { segments[2] },
+                )
+                val memberAction = segments[3]
+                val bodyStr = readSmallBody(session, maxBytes = 4 * 1024).orEmpty()
+                val json = runCatching { JSONObject(bodyStr) }.getOrNull() ?: JSONObject()
+                val actorId = ChatIds.sanitizePeerId(json.optString("peerId"))
+                if (actorId.isEmpty() || targetPeerId.isEmpty()) {
+                    return jsonError(Response.Status.BAD_REQUEST, "peerId and targetPeerId are required")
+                }
+                val actorName = ChatIds.sanitizeGuestName(json.optString("actorName"), fallback = "Admin")
+                val updated = when (memberAction) {
+                    "mute" -> runBlocking {
+                        manager.setGroupMemberMuted(
+                            conversationId = convId,
+                            actorId = actorId,
+                            actorName = actorName,
+                            targetPeerId = targetPeerId,
+                            muted = json.optBoolean("muted", true),
+                        )
+                    }
+                    "remove" -> runBlocking {
+                        manager.removeGroupMember(
+                            conversationId = convId,
+                            actorId = actorId,
+                            actorName = actorName,
+                            targetPeerId = targetPeerId,
+                            blockRejoin = json.optBoolean("blockRejoin", false),
+                            leftVoluntarily = false,
+                        )
+                    }
+                    else -> null
+                } ?: return jsonError(Response.Status.FORBIDDEN, "Not authorized or member not found")
+                return jsonOk(
+                    JSONObject().put(
+                        "conversation",
+                        manager.conversationToJson(updated, hostName = manager.effectiveHostName(), viewerPeerId = actorId),
+                    ),
+                )
+            }
+
+            if (action == null && method == Method.DELETE && segments.size == 1) {
+                val peerId = ChatIds.sanitizePeerId(session.parameters["peerId"]?.firstOrNull())
+                if (peerId.isEmpty()) {
+                    return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+                }
+                val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+                if (!allowed) {
+                    return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+                }
+                runBlocking { manager.deleteConversation(convId) }
+                return jsonOk(JSONObject().put("deleted", true).put("conversationId", convId))
+            }
+        }
+
+        return jsonError(Response.Status.NOT_FOUND, "Chat endpoint not found")
+    }
+
+    private fun handleChatMediaUpload(
+        session: IHTTPSession,
+        manager: ChatManager,
+        convId: String,
+        remoteIp: String,
+        settings: AppSettings,
+    ): Response {
+        val mediaStorage = chatMediaStorage
+            ?: return jsonError(Response.Status.SERVICE_UNAVAILABLE, "Chat media storage unavailable")
+        val peerId = ChatIds.sanitizePeerId(
+            session.headers["x-peer-id"] ?: session.parameters["peerId"]?.firstOrNull(),
+        )
+        if (peerId.isEmpty()) return jsonError(Response.Status.BAD_REQUEST, "peerId is required")
+        val allowed = runBlocking { manager.canPeerAccessConversation(convId, peerId) }
+        if (!allowed) return jsonError(Response.Status.FORBIDDEN, "Conversation access denied")
+        if (runBlocking { manager.isPeerMuted(convId, peerId) }) {
+            return jsonError(Response.Status.FORBIDDEN, "You are muted in this group")
+        }
+
+        val contentLength = session.headers["content-length"]?.toLongOrNull() ?: -1L
+        val maxBytes = settings.maxUploadBytes
+        if (contentLength > maxBytes) {
+            return jsonError(Response.Status.PAYLOAD_TOO_LARGE, "Media exceeds ${settings.maxUploadMb} MB limit")
+        }
+        if (contentLength > 0L && !mediaStorage.hasStorageHeadroom(contentLength)) {
+            return jsonError(InsufficientStorageStatus, "Device storage limit reached")
+        }
+        if (!transferSemaphore.tryAcquire(2, TimeUnit.SECONDS)) {
+            return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many concurrent transfers")
+        }
+
+        val encodedName = session.headers["x-file-name"] ?: session.parameters["filename"]?.firstOrNull()
+        val rawName = runCatching {
+            if (encodedName != null) URLDecoder.decode(encodedName, "UTF-8") else null
+        }.getOrElse { encodedName }
+        val safeName = SecurityValidator.sanitizeFilename(rawName)
+        val encodedCaption = session.headers["x-caption"] ?: session.parameters["caption"]?.firstOrNull()
+        val caption = runCatching {
+            if (encodedCaption != null) URLDecoder.decode(encodedCaption, "UTF-8") else ""
+        }.getOrDefault("")
+        val encodedTopic = session.headers["x-topic-name"] ?: session.parameters["topicName"]?.firstOrNull()
+        val topicName = runCatching {
+            if (encodedTopic != null) URLDecoder.decode(encodedTopic, "UTF-8").trim().takeIf { it.isNotEmpty() } else null
+        }.getOrNull()
+        val senderNameHeader = session.headers["x-sender-name"] ?: session.parameters["senderName"]?.firstOrNull()
+        val senderName = ChatIds.sanitizeGuestName(
+            runCatching {
+                if (senderNameHeader != null) URLDecoder.decode(senderNameHeader, "UTF-8") else null
+            }.getOrNull(),
+            fallback = sessionManager.activeSessions.value.firstOrNull { it.clientIp == remoteIp }?.displayName ?: "Guest",
+        )
+        val clientMsgId = session.headers["x-client-msg-id"]?.trim().orEmpty().take(80)
+        val replyToId = session.headers["x-reply-to-id"]?.trim()?.takeIf { it.isNotEmpty() }
+        val durationMs = session.headers["x-duration-ms"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val isViewOnce = session.headers["x-view-once"]?.equals("true", ignoreCase = true) == true
+        val isSilent = session.headers["x-silent"]?.equals("true", ignoreCase = true) == true
+        val declaredMsgType = session.headers["x-message-type"]?.uppercase()
+        val declaredMime = session.headers["x-mime-type"]?.lowercase().orEmpty()
+
+        val tempFile = mediaStorage.createTempFile()
+        var totalRead = 0L
+        return try {
+            val input = session.inputStream
+            val buffer = ByteArray(64 * 1024)
+            tempFile.outputStream().use { output ->
+                while (true) {
+                    val remaining = if (contentLength >= 0L) {
+                        (contentLength - totalRead).coerceAtMost(buffer.size.toLong()).toInt()
+                    } else {
+                        buffer.size
+                    }
+                    if (remaining <= 0) break
+                    val read = input.read(buffer, 0, remaining)
+                    if (read <= 0) break
+                    totalRead += read
+                    if (totalRead > maxBytes) {
+                        throw UploadLimitException("Media exceeds ${settings.maxUploadMb} MB limit")
+                    }
+                    output.write(buffer, 0, read)
+                }
+                output.flush()
+            }
+            if (totalRead <= 0L) {
+                tempFile.delete()
+                return jsonError(Response.Status.BAD_REQUEST, "Empty file")
+            }
+            if (contentLength > 0L && totalRead < contentLength) {
+                tempFile.delete()
+                return jsonError(Response.Status.BAD_REQUEST, "Upload interrupted")
+            }
+
+            val committed = mediaStorage.commitTempFile(tempFile, safeName)
+            val extMime = SecurityValidator.inferSafeMimeType(committed.name)
+            val effectiveMime = if (extMime != "application/octet-stream") extMime
+            else if (declaredMime.startsWith("image/") || declaredMime.startsWith("video/") || declaredMime.startsWith("audio/")) declaredMime
+            else extMime
+            val msgType = resolveChatMediaType(declaredMsgType, committed.name, effectiveMime)
+
+            val saved = runBlocking {
+                manager.createUploadedMediaMessage(
+                    conversationId = convId,
+                    clientMsgId = clientMsgId,
+                    senderPeerId = peerId,
+                    senderName = senderName,
+                    messageType = msgType,
+                    fileName = committed.name,
+                    mimeType = effectiveMime,
+                    sizeBytes = committed.length(),
+                    localFilePath = committed.absolutePath,
+                    caption = caption,
+                    durationMs = durationMs,
+                    isViewOnce = isViewOnce,
+                    replyToMessageId = replyToId,
+                    topicName = topicName,
+                    isSilent = isSilent,
+                )
+            } ?: run {
+                committed.delete()
+                return jsonError(Response.Status.BAD_REQUEST, "Unable to attach media")
+            }
+
+            jsonOk(JSONObject().put("message", manager.messageToJson(saved)), Response.Status.CREATED)
+        } catch (e: UploadLimitException) {
+            tempFile.delete()
+            jsonError(Response.Status.PAYLOAD_TOO_LARGE, e.message ?: "File too large")
+        } catch (_: Exception) {
+            tempFile.delete()
+            jsonError(Response.Status.INTERNAL_ERROR, "Upload failed")
+        } finally {
+            transferSemaphore.release()
+        }
+    }
+
+    private fun handleChatAttachmentDownload(
+        session: IHTTPSession,
+        manager: ChatManager,
+        attachmentId: String,
+        peerId: String,
+    ): Response {
+        val mediaStorage = chatMediaStorage
+            ?: return jsonError(Response.Status.SERVICE_UNAVAILABLE, "Chat media storage unavailable")
+        val att = runBlocking { manager.getAttachmentIfAuthorized(attachmentId, peerId) }
+            ?: return jsonError(Response.Status.NOT_FOUND, "Attachment not found")
+        if (att.isViewOnce && att.viewedByPeer) {
+            return jsonError(Response.Status.GONE, "View-once media has expired")
+        }
+        if (!mediaStorage.isOwnedMediaFile(att.localFilePath)) {
+            return jsonError(Response.Status.NOT_FOUND, "Media file unavailable")
+        }
+        val file = File(att.localFilePath)
+        if (!file.exists() || !file.isFile) {
+            return jsonError(Response.Status.NOT_FOUND, "Media file missing")
+        }
+        if (!transferSemaphore.tryAcquire(2, TimeUnit.SECONDS)) {
+            return jsonError(Response.Status.TOO_MANY_REQUESTS, "Too many concurrent transfers")
+        }
+        return try {
+            val totalSize = file.length()
+            val rangeSpec = parseByteRange(session.headers["range"], totalSize)
+            val stream = file.inputStream()
+            if (rangeSpec.start > 0L) skipFully(stream, rangeSpec.start)
+            val contentLength = if (rangeSpec.isPartial && totalSize > 0L) {
+                (rangeSpec.end - rangeSpec.start + 1L).coerceAtLeast(0L)
+            } else {
+                totalSize
+            }
+            val trackedStream = TrackedDownloadInputStream(
+                delegate = stream,
+                maxBytesToRead = contentLength,
+                onProgress = {},
+                onComplete = { transferSemaphore.release() },
+                onAbort = { transferSemaphore.release() },
+                control = null,
+            )
+            val forceDownload = session.parameters["download"]?.firstOrNull() == "1"
+            val mime = if (forceDownload) "application/octet-stream" else att.mimeType
+            val status = if (rangeSpec.isPartial) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+            val resp = newFixedLengthResponse(status, mime, trackedStream, contentLength)
+            val disposition = if (forceDownload) "attachment" else "inline"
+            resp.addHeader("Content-Disposition", buildContentDisposition(disposition, att.fileName))
+            resp.addHeader("Accept-Ranges", "bytes")
+            if (rangeSpec.isPartial && totalSize > 0L) {
+                resp.addHeader("Content-Range", "bytes ${rangeSpec.start}-${rangeSpec.end}/$totalSize")
+            }
+            applySecurityHeaders(resp, allowSameOriginFrame = !forceDownload)
+            resp
+        } catch (e: Exception) {
+            transferSemaphore.release()
+            throw e
+        }
+    }
+
+    private fun resolveChatMediaType(declared: String?, fileName: String, mime: String): ChatMessageType {
+        if (declared == ChatMessageType.VOICE.name) return ChatMessageType.VOICE
+        if (declared == ChatMessageType.GIF.name || fileName.endsWith(".gif", ignoreCase = true) || mime == "image/gif") {
+            return ChatMessageType.GIF
+        }
+        if (mime.startsWith("image/")) return ChatMessageType.IMAGE
+        if (mime.startsWith("video/")) return ChatMessageType.VIDEO
+        if (mime.startsWith("audio/")) return if (declared == ChatMessageType.VOICE.name) ChatMessageType.VOICE else ChatMessageType.AUDIO
+        return ChatMessageType.FILE
+    }
+
     private fun serveWebAsset(uri: String): Response {
         val cleanPath = when {
             uri == "/" || uri.isBlank() -> "web/index.html"
             uri == "/styles.css" -> "web/styles.css"
             uri == "/app.js" -> "web/app.js"
+            uri == "/chat.js" -> "web/chat.js"
             uri == "/favicon.svg" -> "web/favicon.svg"
             else -> return jsonError(Response.Status.NOT_FOUND, "Not found")
         }
@@ -948,7 +1679,7 @@ class LocalShareHttpServer(
         if (isHtml) {
             response.addHeader(
                 "Content-Security-Policy",
-                "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none';",
+                "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none';",
             )
         } else if (allowSameOriginFrame) {
             response.addHeader("Content-Security-Policy", "frame-ancestors 'self';")

@@ -54,9 +54,7 @@ class NetworkManager(private val context: Context) {
     private val systemStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            if (action == Intent.ACTION_AIRPLANE_MODE_CHANGED ||
-                action == "android.net.wifi.WIFI_AP_STATE_CHANGED"
-            ) {
+            if (action == Intent.ACTION_AIRPLANE_MODE_CHANGED) {
                 updateSnapshot()
             }
         }
@@ -77,7 +75,6 @@ class NetworkManager(private val context: Context) {
             runCatching {
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
-                    addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
                 }
                 ContextCompat.registerReceiver(
                     context,
@@ -117,18 +114,15 @@ class NetworkManager(private val context: Context) {
                 status = WifiConnectionStatus.CONNECTED_WIFI,
                 ipv4Address = wifiInterfaceInfo.first,
                 interfaceName = wifiInterfaceInfo.second,
-                isHotspotOrPrivate = false,
             )
         }
 
-        // Check local hotspot / Wi-Fi Direct / active wlan interface via NetworkInterface
-        val fallbackLocalIp = findFallbackWifiOrApIpv4()
+        val fallbackLocalIp = findFallbackWlanIpv4()
         if (fallbackLocalIp != null) {
             return NetworkSnapshot(
                 status = WifiConnectionStatus.CONNECTED_WIFI,
                 ipv4Address = fallbackLocalIp.first,
                 interfaceName = fallbackLocalIp.second,
-                isHotspotOrPrivate = fallbackLocalIp.second.contains("ap", ignoreCase = true),
             )
         }
 
@@ -171,7 +165,7 @@ class NetworkManager(private val context: Context) {
         return null
     }
 
-    private fun findFallbackWifiOrApIpv4(): Pair<String, String>? {
+    private fun findFallbackWlanIpv4(): Pair<String, String>? {
         return try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
             val candidates = mutableListOf<Pair<String, String>>()
@@ -179,8 +173,7 @@ class NetworkManager(private val context: Context) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
                 val name = iface.name.lowercase()
-                val isWifiLike = name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan")
-                if (!isWifiLike) continue
+                if (!name.startsWith("wlan")) continue
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
@@ -192,7 +185,7 @@ class NetworkManager(private val context: Context) {
                     }
                 }
             }
-            candidates.firstOrNull { it.second.startsWith("wlan") } ?: candidates.firstOrNull()
+            candidates.firstOrNull()
         } catch (_: Exception) {
             null
         }

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -187,7 +186,7 @@ fun AboutScreen(
                                             color = PrimaryText,
                                         )
                                         Text(
-                                            text = "Offline Wi-Fi & Hotspot File Sharing",
+                                            text = "Offline Wi-Fi File Sharing & Local Chat",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SecondaryText,
                                         )
@@ -240,24 +239,11 @@ fun AboutScreen(
                         icon = Icons.Rounded.Wifi,
                         title = "How to Use Wi-Fi Mode",
                     ) {
-                        GuideStep(1, "Keep Network Mode set to Wi-Fi Mode in Settings (default).")
-                        GuideStep(2, "Connect this phone and the receiving device to the same Wi-Fi network or router.")
-                        GuideStep(3, "Tap the Power button on Home to start the server.")
-                        GuideStep(4, "Scan the QR code or open the displayed http://... URL on the other device's browser.")
-                        GuideStep(5, "Add files via Send, Share from any app, or let connected browsers upload files and text directly.")
-                    }
-                }
-
-                item {
-                    AboutSectionCard(
-                        icon = Icons.Rounded.WifiTethering,
-                        title = "How to Use Hotspot Mode",
-                    ) {
-                        GuideStep(1, "Open Settings -> Network Mode and select Hotspot Mode.")
-                        GuideStep(2, "Turn on your phone's Mobile Hotspot manually from Android Settings or Quick Settings.")
-                        GuideStep(3, "If the IP does not appear immediately, tap Refresh next to 'Hotspot is not active'.")
-                        GuideStep(4, "Once the Hotspot IP URL appears, tap the Power button to start the server.")
-                        GuideStep(5, "Connect the other device to your phone's Hotspot Wi-Fi, then scan the QR code or open the URL in its browser.")
+                        GuideStep(1, "Connect this phone and guest devices to the same Wi-Fi network or router.")
+                        GuideStep(2, "Choose File Sharing or Chat Mode in Settings -> Interface Mode.")
+                        GuideStep(3, "Tap the Power button to start the local HTTP & WebSocket server.")
+                        GuideStep(4, "Scan the QR code or open the displayed http://... URL on any browser.")
+                        GuideStep(5, "Exchange files, text snippets, or real-time messages without cloud servers.")
                     }
                 }
 
@@ -268,23 +254,23 @@ fun AboutScreen(
                     ) {
                         GuideBullet(
                             title = "Internet & Network State",
-                            body = "Required to host the local HTTP server on your local Wi-Fi or Hotspot interface and monitor network/IP changes.",
+                            body = "Required to host the local HTTP & WebSocket servers on your Wi-Fi interface and monitor IP changes.",
                         )
                         GuideBullet(
                             title = "Wi-Fi State",
-                            body = "Used to detect active Wi-Fi or Hotspot network interfaces and keep local Wi-Fi latency low during transfers.",
+                            body = "Used to detect active Wi-Fi connections and keep local Wi-Fi latency low during transfers and chat.",
                         )
                         GuideBullet(
                             title = "Foreground Service & Wake Lock",
-                            body = "Keeps ongoing large file uploads and downloads stable while LocalShare runs in the background.",
+                            body = "Keeps ongoing transfers and live chat sessions stable while LocalShare runs in the background.",
                         )
                         GuideBullet(
                             title = "Notifications (Android 13+)",
-                            body = "Displays the persistent server status notification with a quick Stop Server control.",
+                            body = "Displays the persistent server status notification with a quick Stop control.",
                         )
                         GuideBullet(
                             title = "System File Picker & Share Sheet",
-                            body = "LocalShare only accesses files you explicitly pick or share into the app — it never requests broad all-files or media library permissions.",
+                            body = "LocalShare only accesses files you explicitly pick or share into the app — it never requests broad storage permissions.",
                         )
                     }
                 }
@@ -296,7 +282,7 @@ fun AboutScreen(
                     ) {
                         GuideBullet(
                             title = "100% Local Data — No Cloud",
-                            body = "LocalShare has no backend servers, no accounts, no ads, and no analytics tracking. All transfers travel strictly within your local Wi-Fi or Hotspot subnet.",
+                            body = "LocalShare has no backend servers, no accounts, no ads, and no analytics tracking. All transfers and chat messages remain strictly inside your local Wi-Fi network.",
                         )
                         GuideBullet(
                             title = "Built-In Protection",
