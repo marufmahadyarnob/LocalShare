@@ -32,6 +32,19 @@ interface ChatDao {
     )
     suspend fun getConversationsForPeer(peerId: String): List<ChatConversationEntity>
 
+    @Query(
+        """
+        SELECT * FROM conversations
+        WHERE peerId = :peerId
+           OR id IN (
+               SELECT conversationId FROM participants
+               WHERE peerId = :peerId AND isBlocked = 0
+           )
+        ORDER BY isPinned DESC, lastMessageAtMs DESC, updatedAtMs DESC
+        """,
+    )
+    fun observeConversationsForPeer(peerId: String): Flow<List<ChatConversationEntity>>
+
     @Query("SELECT * FROM conversations WHERE inviteCode = :inviteCode LIMIT 1")
     suspend fun getConversationByInviteCode(inviteCode: String): ChatConversationEntity?
 
@@ -100,6 +113,9 @@ interface ChatDao {
 
     @Query("UPDATE participants SET isOnline = :isOnline, lastActiveAtMs = :lastActiveAtMs, clientIp = COALESCE(:clientIp, clientIp) WHERE peerId = :peerId")
     suspend fun updatePeerPresence(peerId: String, isOnline: Boolean, lastActiveAtMs: Long, clientIp: String?)
+
+    @Query("UPDATE participants SET isOnline = :isOnline, lastActiveAtMs = :lastActiveAtMs WHERE peerId = 'host' AND conversationId IN (:conversationIds)")
+    suspend fun updateHostPresenceInConversations(conversationIds: List<String>, isOnline: Boolean, lastActiveAtMs: Long)
 
     @Query("UPDATE participants SET displayName = :displayName, lastActiveAtMs = :nowMs WHERE peerId = :peerId")
     suspend fun updatePeerDisplayName(peerId: String, displayName: String, nowMs: Long)
@@ -205,6 +221,34 @@ interface ChatDao {
     )
     suspend fun getLatestMessages(conversationId: String, limit: Int): List<ChatMessageEntity>
 
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE conversationId = :conversationId
+          AND createdAtMs > :afterCreatedAtMs
+        ORDER BY createdAtMs ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getMessagesAfter(
+        conversationId: String,
+        afterCreatedAtMs: Long,
+        limit: Int = 200,
+    ): List<ChatMessageEntity>
+
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE senderId = :senderId
+          AND status IN ('SENDING', 'FAILED')
+        ORDER BY createdAtMs ASC
+        """,
+    )
+    suspend fun getUnsentOutgoingMessages(senderId: String): List<ChatMessageEntity>
+
+    @Query("SELECT COALESCE(MAX(createdAtMs), 0) FROM messages WHERE conversationId = :conversationId AND status NOT IN ('SENDING', 'FAILED', 'SCHEDULED')")
+    suspend fun getLastSyncedTimestamp(conversationId: String): Long
+
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY createdAtMs DESC LIMIT 1")
     suspend fun getMostRecentMessage(conversationId: String): ChatMessageEntity?
 
@@ -226,11 +270,17 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessageIgnore(message: ChatMessageEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(message: ChatMessageEntity)
+
     @Update
     suspend fun updateMessage(message: ChatMessageEntity)
 
     @Query("UPDATE messages SET body = :body, isEdited = 1, editedAtMs = :editedAtMs WHERE id = :messageId")
     suspend fun updateMessageEdited(messageId: String, body: String, editedAtMs: Long)
+
+    @Query("UPDATE messages SET status = :status WHERE id = :messageId")
+    suspend fun setMessageStatus(messageId: String, status: String)
 
     @Query("UPDATE messages SET hiddenForPeerIds = :hiddenIds WHERE id = :messageId")
     suspend fun updateMessageHiddenForPeers(messageId: String, hiddenIds: String)
@@ -258,13 +308,30 @@ interface ChatDao {
         SET status = 'DELIVERED', deliveredAtMs = COALESCE(deliveredAtMs, :deliveredAtMs)
         WHERE conversationId = :conversationId
           AND id IN (:messageIds)
-          AND status = 'SENT'
+          AND status IN ('SENDING', 'SENT')
         """,
     )
     suspend fun markMessagesDelivered(
         conversationId: String,
         messageIds: List<String>,
         deliveredAtMs: Long,
+    ): Int
+
+    @Query(
+        """
+        UPDATE messages
+        SET status = 'READ',
+            deliveredAtMs = COALESCE(deliveredAtMs, :readAtMs),
+            readAtMs = COALESCE(readAtMs, :readAtMs)
+        WHERE conversationId = :conversationId
+          AND id IN (:messageIds)
+          AND status IN ('SENDING', 'SENT', 'DELIVERED')
+        """,
+    )
+    suspend fun markSpecificMessagesRead(
+        conversationId: String,
+        messageIds: List<String>,
+        readAtMs: Long,
     ): Int
 
     @Query(
@@ -322,6 +389,12 @@ interface ChatDao {
     @Query("DELETE FROM reactions WHERE messageId = :messageId")
     suspend fun deleteReactionsForMessage(messageId: String)
 
+    @Transaction
+    suspend fun replaceReactionsForMessage(messageId: String, reactions: List<ChatReactionEntity>) {
+        deleteReactionsForMessage(messageId)
+        reactions.forEach { upsertReaction(it) }
+    }
+
     @Query("SELECT * FROM attachments WHERE conversationId = :conversationId")
     fun observeAttachmentsForConversation(conversationId: String): Flow<List<ChatAttachmentEntity>>
 
@@ -337,8 +410,79 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAttachment(attachment: ChatAttachmentEntity)
 
+    @Query("UPDATE attachments SET localFilePath = :localFilePath WHERE id = :attachmentId")
+    suspend fun updateAttachmentLocalPath(attachmentId: String, localFilePath: String)
+
     @Query("UPDATE attachments SET viewedByPeer = 1 WHERE id = :attachmentId")
     suspend fun markAttachmentViewedByPeer(attachmentId: String)
+
+    @Query("UPDATE attachments SET messageId = :newMessageId WHERE messageId = :oldMessageId")
+    suspend fun reassignAttachmentsMessageId(oldMessageId: String, newMessageId: String)
+
+    @Query("UPDATE reactions SET messageId = :newMessageId WHERE messageId = :oldMessageId")
+    suspend fun reassignReactionsMessageId(oldMessageId: String, newMessageId: String)
+
+    @Transaction
+    suspend fun reconcileClientMessageWithServer(
+        conversationId: String,
+        clientMsgId: String,
+        serverMsgId: String,
+        status: String,
+        createdAtMs: Long,
+        expiresAtMs: Long?,
+    ) {
+        val existing = findMessageByClientId(conversationId, clientMsgId) ?: return
+        if (existing.id == serverMsgId) {
+            updateMessage(
+                existing.copy(
+                    status = status,
+                    createdAtMs = createdAtMs,
+                    expiresAtMs = expiresAtMs,
+                    scheduledForMs = null,
+                    sendWhenOnline = false,
+                ),
+            )
+            return
+        }
+        val replacement = existing.copy(
+            id = serverMsgId,
+            status = status,
+            createdAtMs = createdAtMs,
+            expiresAtMs = expiresAtMs,
+            scheduledForMs = null,
+            sendWhenOnline = false,
+        )
+        upsertMessage(replacement)
+        reassignAttachmentsMessageId(existing.id, serverMsgId)
+        reassignReactionsMessageId(existing.id, serverMsgId)
+        deleteMessageById(existing.id)
+    }
+
+    @Transaction
+    suspend fun reconcileMediaUploadWithServer(
+        conversationId: String,
+        clientMsgId: String,
+        serverMsgId: String,
+        serverAttachmentId: String,
+        status: String,
+        createdAtMs: Long,
+        expiresAtMs: Long?,
+    ) {
+        reconcileClientMessageWithServer(
+            conversationId = conversationId,
+            clientMsgId = clientMsgId,
+            serverMsgId = serverMsgId,
+            status = status,
+            createdAtMs = createdAtMs,
+            expiresAtMs = expiresAtMs,
+        )
+        val localAtts = getAttachmentsForMessage(serverMsgId)
+        val first = localAtts.firstOrNull()
+        if (first != null && first.id != serverAttachmentId) {
+            deleteAttachmentsForMessage(serverMsgId)
+            insertAttachment(first.copy(id = serverAttachmentId, messageId = serverMsgId))
+        }
+    }
 
     @Query("SELECT localFilePath FROM attachments WHERE messageId = :messageId")
     suspend fun getAttachmentPathsForMessage(messageId: String): List<String>

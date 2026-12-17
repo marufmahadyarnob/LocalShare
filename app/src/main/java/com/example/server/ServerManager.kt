@@ -7,6 +7,7 @@ import com.example.chat.ChatManager
 import com.example.chat.storage.ChatMediaStorage
 import com.example.chat.ws.LocalChatWebSocketServer
 import com.example.domain.model.AppSettings
+import com.example.domain.model.ConnectionMode
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ServerState
 import com.example.domain.model.ServerStatus
@@ -132,6 +133,14 @@ class ServerManager(
         val isRunningOrStarting =
             current.status == ServerStatus.RUNNING || current.status == ServerStatus.STARTING
 
+        if (newSettings.connectionMode != ConnectionMode.WIFI_BROWSER) {
+            if (isRunningOrStarting) {
+                stopRequested.set(true)
+                stopInternal(errorReason = null)
+            }
+            return
+        }
+
         if (isRunningOrStarting) {
             when {
                 portChanged -> restartServerInternal()
@@ -152,6 +161,7 @@ class ServerManager(
     }
 
     private suspend fun handleWifiNetworkChange(snapshot: NetworkSnapshot) {
+        if (currentSettings.connectionMode != ConnectionMode.WIFI_BROWSER) return
         val target = ServerEndpointResolver.resolveTarget(wifiSnapshot = snapshot)
         handleActiveTargetChange(target)
     }
@@ -231,6 +241,10 @@ class ServerManager(
                 sessionManager.updateTimeoutMinutes(loaded.sessionTimeoutMinutes)
             }
             settingsObserved = true
+        }
+
+        if (currentSettings.connectionMode != ConnectionMode.WIFI_BROWSER) {
+            return
         }
 
         val target = resolveActiveTarget(refreshTarget = true)

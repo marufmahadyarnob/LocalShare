@@ -7,6 +7,7 @@ import com.example.chat.ChatRepository
 import com.example.chat.data.ChatDatabase
 import com.example.chat.storage.ChatMediaStorage
 import com.example.domain.model.AppSettings
+import com.example.hotspot.HotspotSessionManager
 import com.example.network.NetworkManager
 import com.example.security.SessionManager
 import com.example.server.ServerManager
@@ -40,6 +41,8 @@ class LocalShareApplication : Application() {
         private set
     lateinit var chatManager: ChatManager
         private set
+    lateinit var hotspotSessionManager: HotspotSessionManager
+        private set
     lateinit var serverManager: ServerManager
         private set
 
@@ -59,12 +62,22 @@ class LocalShareApplication : Application() {
             dao = chatDatabase.chatDao(),
             mediaStorage = chatMediaStorage,
         )
+        val guestIdentityPeerId = com.example.hotspot.HotspotIdentityStore(this).getOrCreateGuestPeerId()
         chatNotificationHelper = ChatNotificationHelper(this)
         chatManager = ChatManager(
             repository = chatRepository,
             sessionManager = sessionManager,
             settingsProvider = { latestSettingsRef.get() },
             notificationHelper = chatNotificationHelper,
+            excludedLocalGuestPeerId = guestIdentityPeerId,
+        )
+        hotspotSessionManager = HotspotSessionManager(
+            context = this,
+            fileManager = fileManager,
+            chatManager = chatManager,
+            chatRepository = chatRepository,
+            chatMediaStorage = chatMediaStorage,
+            chatNotificationHelper = chatNotificationHelper,
         )
         serverManager = ServerManager(
             context = this,
@@ -76,7 +89,10 @@ class LocalShareApplication : Application() {
             settingsRepository = settingsRepository,
             chatManager = chatManager,
             chatMediaStorage = chatMediaStorage,
-            onSettingsSnapshot = { latestSettingsRef.set(it) },
+            onSettingsSnapshot = { settings ->
+                latestSettingsRef.set(settings)
+                hotspotSessionManager.updateSettings(settings)
+            },
         )
     }
 }

@@ -668,3 +668,66 @@ private fun GroupMemberRow(
         }
     }
 }
+
+@Composable
+fun JoinGroupCodeDialog(
+    onDismiss: () -> Unit,
+    onJoinGroup: (String) -> Unit,
+) {
+    var code by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MidnightSurface,
+        titleContentColor = PrimaryText,
+        textContentColor = SecondaryText,
+        title = { Text("Join Group by Invite Code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Ask the Hotspot Host for the 6-character group invite code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText,
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { input ->
+                        code = input.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(12)
+                    },
+                    singleLine = true,
+                    label = { Text("Invite Code") },
+                    placeholder = { Text("e.g., A1B2C3") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("join_group_code_input"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ElectricBlue,
+                        unfocusedBorderColor = BorderSlate,
+                        focusedTextColor = PrimaryText,
+                        unfocusedTextColor = PrimaryText,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onJoinGroup(code.trim()) },
+                enabled = code.trim().length >= 3,
+                modifier = Modifier.testTag("confirm_join_group_button"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricBlue,
+                    contentColor = MidnightBackground,
+                ),
+            ) {
+                Text("Join")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SecondaryText)
+            }
+        },
+    )
+}
+

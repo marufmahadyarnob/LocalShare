@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.AutoDelete
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
@@ -47,16 +48,20 @@ import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -89,7 +94,9 @@ import com.example.chat.model.ChatMessageStatus
 import com.example.chat.model.ChatMessageType
 import com.example.chat.model.ChatPreferences
 import com.example.chat.model.ChatStickers
-import com.example.chat.model.SenderRole
+import com.example.p2p.P2pTransferDirection
+import com.example.p2p.P2pTransferItem
+import com.example.p2p.P2pTransferStatus
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -97,6 +104,7 @@ import com.example.ui.theme.MidnightElevatedSurface
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.PrimaryText
 import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -115,6 +123,11 @@ fun MessageBubbleRow(
     searchHighlight: String,
     showSenderName: Boolean = false,
     chatPreferences: ChatPreferences = ChatPreferences(),
+    viewerPeerId: String = ChatIds.HOST_PEER_ID,
+    attachmentTransfer: P2pTransferItem? = null,
+    onCancelAttachmentTransfer: (String) -> Unit = {},
+    onRetryAttachmentDownload: (ChatAttachment) -> Unit = {},
+    onRetryFailedMessage: (ChatMessage) -> Unit = {},
     onTapTopic: ((String) -> Unit)? = null,
     onQuickReply: (() -> Unit)? = null,
     onToggleSelect: () -> Unit,
@@ -151,7 +164,7 @@ fun MessageBubbleRow(
         return
     }
 
-    val isOutgoing = message.senderRole == SenderRole.HOST
+    val isOutgoing = message.senderId == viewerPeerId
     val highlightColor by animateColorAsState(
         targetValue = when {
             isSelected -> ElectricBlue.copy(alpha = 0.20f)
@@ -171,7 +184,7 @@ fun MessageBubbleRow(
         .groupBy { it.emoji }
         .entries
         .map { (emoji, list) ->
-            Triple(emoji, list.size, list.any { it.actorId == ChatIds.HOST_PEER_ID })
+            Triple(emoji, list.size, list.any { it.actorId == viewerPeerId })
         }
 
     val density = LocalDensity.current
@@ -434,6 +447,10 @@ fun MessageBubbleRow(
                                         message = message,
                                         attachment = att,
                                         isOutgoing = isOutgoing,
+                                        transfer = attachmentTransfer,
+                                        onCancelTransfer = onCancelAttachmentTransfer,
+                                        onRetryDownload = onRetryAttachmentDownload,
+                                        onRetryMessage = { onRetryFailedMessage(message) },
                                         onOpenPhoto = onOpenPhoto,
                                         onOpenVideo = onOpenVideo,
                                         onOpenViewOnce = onOpenViewOnce,
@@ -455,6 +472,37 @@ fun MessageBubbleRow(
                                         ),
                                         color = PrimaryText,
                                     )
+                                }
+
+                                if (isOutgoing && message.status == ChatMessageStatus.FAILED) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(role = Role.Button) { onRetryFailedMessage(message) }
+                                            .testTag("chat_retry_msg_${message.id}"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ErrorRed.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.45f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "Retry sending",
+                                                tint = ErrorRed,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Not sent • Tap to retry",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = ErrorRed,
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -503,166 +551,79 @@ private fun BubbleAttachmentContent(
     message: ChatMessage,
     attachment: ChatAttachment,
     isOutgoing: Boolean,
+    transfer: P2pTransferItem? = null,
+    onCancelTransfer: (String) -> Unit = {},
+    onRetryDownload: (ChatAttachment) -> Unit = {},
+    onRetryMessage: () -> Unit = {},
     onOpenPhoto: (ChatAttachment) -> Unit,
     onOpenVideo: (ChatAttachment) -> Unit,
     onOpenViewOnce: (ChatAttachment) -> Unit,
     onOpenDocument: (ChatAttachment) -> Unit,
     onSaveAttachment: (ChatAttachment) -> Unit,
 ) {
-    if (attachment.isViewOnce) {
-        val canOpenIncoming = !isOutgoing && !attachment.viewedByPeer
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = canOpenIncoming) { onOpenViewOnce(attachment) },
-            shape = RoundedCornerShape(12.dp),
-            color = MidnightElevatedSurface,
-            border = BorderStroke(1.dp, if (canOpenIncoming) WarningAmber else BorderSlate),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = if (attachment.viewedByPeer) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = null,
-                    tint = if (canOpenIncoming) WarningAmber else SecondaryText,
-                    modifier = Modifier.size(20.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            attachment.viewedByPeer -> "Opened view-once media"
-                            isOutgoing -> "View-once ${if (message.messageType == ChatMessageType.VIDEO) "video" else "photo"} sent"
-                            else -> "Tap to view once"
-                        },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = if (canOpenIncoming) WarningAmber else SecondaryText,
-                    )
-                    Text(
-                        text = if (attachment.viewedByPeer) "Expired" else formatBytesCompact(attachment.sizeBytes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SecondaryText,
-                    )
-                }
-            }
-        }
-        return
-    }
+    val isActiveTransfer = transfer != null && (
+        transfer.status == P2pTransferStatus.QUEUED ||
+            transfer.status == P2pTransferStatus.TRANSFERRING ||
+            transfer.status == P2pTransferStatus.VERIFYING_HASH ||
+            transfer.status == P2pTransferStatus.PAUSED
+        )
+    val isMissingIncomingFile = !isOutgoing && attachment.localFilePath.isBlank()
 
-    when (message.messageType) {
-        ChatMessageType.IMAGE, ChatMessageType.GIF -> {
-            val bitmap = rememberSampledImageBitmap(attachment.localFilePath, maxDimensionPx = 680)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(190.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MidnightElevatedSurface)
-                    .clickable { onOpenPhoto(attachment) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = attachment.fileName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Text(attachment.fileName, style = MaterialTheme.typography.labelSmall, color = SecondaryText)
-                }
-                if (message.messageType == ChatMessageType.GIF) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.65f),
-                    ) {
-                        Text(
-                            "GIF",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        ChatMessageType.VIDEO -> {
-            val thumb = rememberVideoThumbnailBitmap(attachment.localFilePath)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(185.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MidnightElevatedSurface)
-                    .clickable { onOpenVideo(attachment) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (thumb != null) {
-                    Image(
-                        bitmap = thumb,
-                        contentDescription = attachment.fileName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.62f),
-                    modifier = Modifier.size(52.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayCircleFilled,
-                            contentDescription = "Play video",
-                            tint = Color.White,
-                            modifier = Modifier.size(36.dp),
-                        )
-                    }
-                }
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.68f),
-                ) {
-                    Text(
-                        text = "${attachment.fileName} • ${formatBytesCompact(attachment.sizeBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            }
-        }
-
-        ChatMessageType.VOICE, ChatMessageType.AUDIO -> {
-            ChatVoicePlayerBubble(
-                localFilePath = attachment.localFilePath,
-                fallbackDurationMs = attachment.durationMs,
-                label = if (message.messageType == ChatMessageType.VOICE) "Voice message" else attachment.fileName,
-                isOutgoing = isOutgoing,
-            )
-        }
-
-        else -> {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (attachment.isViewOnce) {
+            val canOpenIncoming = !isOutgoing && !attachment.viewedByPeer && !isMissingIncomingFile
+            val canDownloadViewOnce = isMissingIncomingFile && !attachment.viewedByPeer && !isActiveTransfer
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { onOpenDocument(attachment) },
+                    .clickable(enabled = canOpenIncoming || canDownloadViewOnce) {
+                        if (canDownloadViewOnce) onRetryDownload(attachment) else onOpenViewOnce(attachment)
+                    },
                 shape = RoundedCornerShape(12.dp),
                 color = MidnightElevatedSurface,
-                border = BorderStroke(1.dp, BorderSlate),
+                border = BorderStroke(1.dp, if (canOpenIncoming || canDownloadViewOnce) WarningAmber else BorderSlate),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (attachment.viewedByPeer) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = null,
+                        tint = if (canOpenIncoming || canDownloadViewOnce) WarningAmber else SecondaryText,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                attachment.viewedByPeer -> "Opened view-once media"
+                                isOutgoing -> "View-once ${if (message.messageType == ChatMessageType.VIDEO) "video" else "photo"} sent"
+                                canDownloadViewOnce -> "Tap to download view-once media"
+                                else -> "Tap to view once"
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = if (canOpenIncoming || canDownloadViewOnce) WarningAmber else SecondaryText,
+                        )
+                        Text(
+                            text = if (attachment.viewedByPeer) "Expired" else formatBytesCompact(attachment.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SecondaryText,
+                        )
+                    }
+                }
+            }
+        } else if (isMissingIncomingFile && !(message.messageType == ChatMessageType.VOICE || message.messageType == ChatMessageType.AUDIO)) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !isActiveTransfer) { onRetryDownload(attachment) }
+                    .testTag("chat_download_attachment_${attachment.id}"),
+                shape = RoundedCornerShape(12.dp),
+                color = MidnightElevatedSurface,
+                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.4f)),
             ) {
                 Row(
                     modifier = Modifier.padding(10.dp),
@@ -670,10 +631,10 @@ private fun BubbleAttachmentContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Description,
-                        contentDescription = null,
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Download attachment",
                         tint = ElectricBlue,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(24.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -684,21 +645,282 @@ private fun BubbleAttachmentContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = formatBytesCompact(attachment.sizeBytes),
+                            text = if (isActiveTransfer) {
+                                "Downloading • ${formatBytesCompact(attachment.sizeBytes)}"
+                            } else {
+                                "Tap to download • ${formatBytesCompact(attachment.sizeBytes)}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = SecondaryText,
+                            color = ElectricBlue,
                         )
                     }
+                }
+            }
+        } else {
+            when (message.messageType) {
+                ChatMessageType.IMAGE, ChatMessageType.GIF -> {
+                    val bitmap = rememberSampledImageBitmap(attachment.localFilePath, maxDimensionPx = 680)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(190.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MidnightElevatedSurface)
+                            .clickable { onOpenPhoto(attachment) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = attachment.fileName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(attachment.fileName, style = MaterialTheme.typography.labelSmall, color = SecondaryText)
+                        }
+                        if (message.messageType == ChatMessageType.GIF) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.65f),
+                            ) {
+                                Text(
+                                    "GIF",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                ChatMessageType.VIDEO -> {
+                    val thumb = rememberVideoThumbnailBitmap(attachment.localFilePath)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(185.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MidnightElevatedSurface)
+                            .clickable { onOpenVideo(attachment) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb,
+                                contentDescription = attachment.fileName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.62f),
+                            modifier = Modifier.size(52.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircleFilled,
+                                    contentDescription = "Play video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Black.copy(alpha = 0.68f),
+                        ) {
+                            Text(
+                                text = "${attachment.fileName} • ${formatBytesCompact(attachment.sizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+
+                ChatMessageType.VOICE, ChatMessageType.AUDIO -> {
+                    if (isMissingIncomingFile) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isActiveTransfer) { onRetryDownload(attachment) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MidnightElevatedSurface,
+                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.4f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Download audio", tint = ElectricBlue, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = if (isActiveTransfer) "Downloading audio..." else "Tap to download audio (${formatBytesCompact(attachment.sizeBytes)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ElectricBlue,
+                                )
+                            }
+                        }
+                    } else {
+                        ChatVoicePlayerBubble(
+                            localFilePath = attachment.localFilePath,
+                            fallbackDurationMs = attachment.durationMs,
+                            label = if (message.messageType == ChatMessageType.VOICE) "Voice message" else attachment.fileName,
+                            isOutgoing = isOutgoing,
+                        )
+                    }
+                }
+
+                else -> {
                     Surface(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable { onSaveAttachment(attachment) },
-                        shape = CircleShape,
-                        color = MidnightSurface,
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenDocument(attachment) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MidnightElevatedSurface,
+                        border = BorderStroke(1.dp, BorderSlate),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Download, contentDescription = "Save file", tint = ElectricBlue, modifier = Modifier.size(18.dp))
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = ElectricBlue,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = attachment.fileName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = PrimaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = formatBytesCompact(attachment.sizeBytes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SecondaryText,
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onSaveAttachment(attachment) },
+                                shape = CircleShape,
+                                color = MidnightSurface,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Download, contentDescription = "Save file", tint = ElectricBlue, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (transfer != null && transfer.status != P2pTransferStatus.COMPLETED) {
+            val pct = (transfer.progressFraction * 100f).roundToInt().coerceIn(0, 100)
+            val statusColor = when (transfer.status) {
+                P2pTransferStatus.FAILED, P2pTransferStatus.CANCELLED -> ErrorRed
+                P2pTransferStatus.VERIFYING_HASH -> SuccessGreen
+                P2pTransferStatus.PAUSED -> WarningAmber
+                else -> ElectricBlue
+            }
+            val label = when (transfer.status) {
+                P2pTransferStatus.QUEUED -> "Queued..."
+                P2pTransferStatus.TRANSFERRING -> if (transfer.direction == P2pTransferDirection.SEND) "Sending $pct%" else "Downloading $pct%"
+                P2pTransferStatus.VERIFYING_HASH -> "Verifying integrity..."
+                P2pTransferStatus.PAUSED -> "Paused ($pct%)"
+                P2pTransferStatus.FAILED -> transfer.errorMessage ?: "Transfer failed"
+                P2pTransferStatus.CANCELLED -> "Transfer cancelled"
+                P2pTransferStatus.COMPLETED -> "Completed"
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat_attachment_transfer_${attachment.id}"),
+                shape = RoundedCornerShape(10.dp),
+                color = MidnightElevatedSurface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.42f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isActiveTransfer) {
+                            LinearProgressIndicator(
+                                progress = { transfer.progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = statusColor,
+                                trackColor = MidnightSurface,
+                            )
+                        }
+                    }
+                    if (transfer.canCancel) {
+                        IconButton(
+                            onClick = { onCancelTransfer(transfer.id) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("chat_cancel_transfer_${attachment.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancel transfer",
+                                tint = ErrorRed,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else if (transfer.canRetry) {
+                        IconButton(
+                            onClick = {
+                                if (isOutgoing) onRetryMessage() else onRetryDownload(attachment)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("chat_retry_transfer_${attachment.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry transfer",
+                                tint = ElectricBlue,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
@@ -751,6 +973,7 @@ private fun BubbleFooterMeta(
 @Composable
 fun MessageActionSheetDialog(
     message: ChatMessage,
+    viewerPeerId: String = ChatIds.HOST_PEER_ID,
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
     onReply: () -> Unit,
@@ -763,9 +986,9 @@ fun MessageActionSheetDialog(
     onDeleteForSelf: () -> Unit,
     onDeleteForEveryone: () -> Unit,
 ) {
-    val isMine = message.senderRole == SenderRole.HOST
+    val isMine = message.senderId == viewerPeerId
     val canEdit = isMine && !message.isDeleted && message.messageType == ChatMessageType.TEXT && message.attachments.isEmpty()
-    val savableAtt = message.primaryAttachment?.takeIf { !message.isDeleted && !it.isViewOnce }
+    val savableAtt = message.primaryAttachment?.takeIf { !message.isDeleted && !it.isViewOnce && it.localFilePath.isNotBlank() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -798,7 +1021,7 @@ fun MessageActionSheetDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ChatStickers.quickReactions.forEach { emoji ->
-                            val reacted = message.reactions.any { it.actorId == ChatIds.HOST_PEER_ID && it.emoji == emoji }
+                            val reacted = message.reactions.any { it.actorId == viewerPeerId && it.emoji == emoji }
                             Surface(
                                 modifier = Modifier
                                     .size(42.dp)

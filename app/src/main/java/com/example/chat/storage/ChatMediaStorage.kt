@@ -3,7 +3,6 @@ package com.example.chat.storage
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
-import android.os.StatFs
 import android.provider.OpenableColumns
 import com.example.security.SecurityValidator
 import java.io.File
@@ -31,11 +30,10 @@ class ChatMediaStorage(context: Context) {
     }
 
     fun hasStorageHeadroom(incomingBytes: Long): Boolean {
-        return runCatching {
-            val stat = StatFs(mediaDir.absolutePath)
-            val reserve = 32L * 1024L * 1024L
-            stat.availableBytes > incomingBytes + reserve
-        }.getOrDefault(true)
+        val safeIncoming = incomingBytes.coerceAtLeast(0L)
+        val usable = runCatching { mediaDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val reserve = 32L * 1024L * 1024L
+        return usable > safeIncoming + reserve
     }
 
     fun commitTempFile(tempFile: File, rawFileName: String?): File {

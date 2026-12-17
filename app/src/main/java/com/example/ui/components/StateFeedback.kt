@@ -2,12 +2,14 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -24,11 +26,16 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
@@ -46,7 +53,7 @@ fun LoadingStateCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("loading_state_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MidnightSurface,
         border = BorderStroke(1.dp, BorderSlate),
     ) {
@@ -57,11 +64,19 @@ fun LoadingStateCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                strokeWidth = 2.5.dp,
-                color = ElectricBlue,
-            )
+            Surface(
+                modifier = Modifier.size(36.dp),
+                shape = CircleShape,
+                color = ElectricBlue.copy(alpha = 0.12f),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.5.dp,
+                        color = ElectricBlue,
+                    )
+                }
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
@@ -83,7 +98,7 @@ fun ErrorBannerCard(
             .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite }
             .testTag("error_banner_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = ErrorRed.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.35f)),
     ) {
@@ -147,33 +162,61 @@ fun EmptyStateCard(
     icon: ImageVector,
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("empty_state_card"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MidnightSurface,
         border = BorderStroke(1.dp, BorderSlate),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(28.dp),
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricBlue.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.25f),
+                            radius = size.width * 0.55f,
+                        ),
+                    )
+                }
+                .padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = SecondaryText.copy(alpha = 0.7f),
-                modifier = Modifier.size(32.dp),
-            )
+            Surface(
+                modifier = Modifier.size(52.dp),
+                shape = CircleShape,
+                color = ElectricBlue.copy(alpha = 0.13f),
+                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.28f)),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = PrimaryText,
+                textAlign = TextAlign.Center,
             )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }

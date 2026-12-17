@@ -32,6 +32,8 @@
     lastFilesKey: "",
     lastTextsKey: "",
     lastTransfersKey: "",
+    seenFileIds: new Set(),
+    seenTextIds: new Set(),
     fileFilter: "ALL",
     searchQuery: "",
     activePreviewFile: null,
@@ -482,9 +484,11 @@
 
     filtered.forEach((file, idx) => {
       const isSelected = state.selectedFileIds.has(file.id);
+      const isNewItem = !state.seenFileIds.has(file.id);
+      state.seenFileIds.add(file.id);
       const card = document.createElement("div");
-      card.className = isSelected ? "item-card selected" : "item-card";
-      if (idx < 8) {
+      card.className = `item-card${isSelected ? " selected" : ""}${isNewItem ? " item-enter" : ""}`;
+      if (isNewItem && idx < 8) {
         card.style.animationDelay = `${idx * 24}ms`;
       }
 
@@ -629,9 +633,11 @@
 
     state.texts.forEach((item, idx) => {
       const content = item.content || "";
+      const isNewItem = !state.seenTextIds.has(item.id);
+      state.seenTextIds.add(item.id);
       const card = document.createElement("div");
-      card.className = "item-card";
-      if (idx < 6) {
+      card.className = `item-card${isNewItem ? " item-enter" : ""}`;
+      if (isNewItem && idx < 6) {
         card.style.animationDelay = `${idx * 24}ms`;
       }
 
@@ -764,10 +770,71 @@
     const hasFinished = merged.some((t) => t.status !== "IN_PROGRESS" && t.status !== "QUEUED");
     els.clearTransfersBtn.classList.toggle("hidden", !hasFinished);
 
+    const visibleTransfers = merged.slice(0, 12);
+    const structureKey = visibleTransfers
+      .map((t) => `${t.id}:${t.status === "IN_PROGRESS" || t.status === "QUEUED" ? "ACT" : t.status}`)
+      .join("|");
+
+    const formatTransferMeta = (tr) => {
+      const total = Number(tr.totalBytes) || 0;
+      const done = Number(tr.bytesTransferred) || 0;
+      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      const spd = formatSpeed(tr.speedBytesPerSec);
+      let text = "";
+      if (tr.status === "QUEUED") {
+        text = `Queued • ${formatBytes(total)}`;
+      } else if (tr.status === "IN_PROGRESS") {
+        text = total > 0
+          ? `${pct}% • ${formatBytes(done)} / ${formatBytes(total)}${spd ? ` • ${spd}` : ""}`
+          : `${formatBytes(done)}${spd ? ` • ${spd}` : ""}`;
+      } else if (tr.status === "PENDING_APPROVAL") {
+        text = `Awaiting host approval • ${formatBytes(total || done)}`;
+      } else if (tr.status === "COMPLETED") {
+        text = `Completed • ${formatBytes(done || total)}`;
+      } else if (tr.status === "CANCELLED") {
+        text = "Cancelled";
+      } else {
+        text = tr.errorMessage || "Failed";
+      }
+      let fillClass = "progress-fill";
+      let widthPct = pct;
+      if (tr.status === "COMPLETED") {
+        fillClass += " success";
+        widthPct = 100;
+      } else if (tr.status === "PENDING_APPROVAL") {
+        fillClass += " warning";
+        widthPct = 100;
+      } else if (tr.status === "FAILED" || tr.status === "CANCELLED") {
+        fillClass += " error";
+      }
+      return { text, fillClass, widthPct };
+    };
+
+    if (els.transfersList.dataset.structureKey === structureKey) {
+      const cards = els.transfersList.children;
+      let canPatchInPlace = cards.length === visibleTransfers.length;
+      if (canPatchInPlace) {
+        visibleTransfers.forEach((tr, idx) => {
+          const card = cards[idx];
+          const metaEl = card.querySelector(".file-meta");
+          const fillEl = card.querySelector(".progress-fill");
+          if (metaEl && fillEl) {
+            const { text, fillClass, widthPct } = formatTransferMeta(tr);
+            if (metaEl.textContent !== text) metaEl.textContent = text;
+            if (fillEl.className !== fillClass) fillEl.className = fillClass;
+            fillEl.style.width = `${widthPct}%`;
+          }
+        });
+        return;
+      }
+    }
+
+    els.transfersList.dataset.structureKey = structureKey;
     const frag = document.createDocumentFragment();
-    for (const tr of merged.slice(0, 12)) {
+    for (const tr of visibleTransfers) {
       const card = document.createElement("div");
       card.className = "item-card";
+      card.dataset.transferId = tr.id;
 
       const row = document.createElement("div");
       row.className = "file-row";
@@ -783,28 +850,10 @@
       name.className = "file-name";
       name.textContent = tr.fileName || "Transfer";
 
+      const { text, fillClass, widthPct } = formatTransferMeta(tr);
       const sub = document.createElement("div");
       sub.className = "file-meta";
-      const total = Number(tr.totalBytes) || 0;
-      const done = Number(tr.bytesTransferred) || 0;
-      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-      const spd = formatSpeed(tr.speedBytesPerSec);
-
-      if (tr.status === "QUEUED") {
-        sub.textContent = `Queued • ${formatBytes(total)}`;
-      } else if (tr.status === "IN_PROGRESS") {
-        sub.textContent = total > 0
-          ? `${pct}% • ${formatBytes(done)} / ${formatBytes(total)}${spd ? ` • ${spd}` : ""}`
-          : `${formatBytes(done)}${spd ? ` • ${spd}` : ""}`;
-      } else if (tr.status === "PENDING_APPROVAL") {
-        sub.textContent = `Awaiting host approval • ${formatBytes(total || done)}`;
-      } else if (tr.status === "COMPLETED") {
-        sub.textContent = `Completed • ${formatBytes(done || total)}`;
-      } else if (tr.status === "CANCELLED") {
-        sub.textContent = "Cancelled";
-      } else {
-        sub.textContent = tr.errorMessage || "Failed";
-      }
+      sub.textContent = text;
 
       info.append(name, sub);
 
@@ -826,17 +875,6 @@
       const track = document.createElement("div");
       track.className = "progress-track";
       const fill = document.createElement("div");
-      let fillClass = "progress-fill";
-      let widthPct = pct;
-      if (tr.status === "COMPLETED") {
-        fillClass += " success";
-        widthPct = 100;
-      } else if (tr.status === "PENDING_APPROVAL") {
-        fillClass += " warning";
-        widthPct = 100;
-      } else if (tr.status === "FAILED" || tr.status === "CANCELLED") {
-        fillClass += " error";
-      }
       fill.className = fillClass;
       fill.style.width = `${widthPct}%`;
       track.appendChild(fill);

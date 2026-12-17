@@ -135,6 +135,16 @@ enum class InterfaceMode {
     CHAT,
 }
 
+enum class ConnectionMode {
+    WIFI_BROWSER,
+    HOTSPOT_P2P,
+}
+
+enum class HotspotRole {
+    HOST,
+    GUEST,
+}
+
 data class AppSettings(
     val port: Int = 8080,
     val deviceName: String = defaultDeviceName(),
@@ -145,6 +155,8 @@ data class AppSettings(
     val sessionTimeoutMinutes: Int = 60,
     val keepScreenAwake: Boolean = false,
     val interfaceMode: InterfaceMode = InterfaceMode.FILE_SHARING,
+    val connectionMode: ConnectionMode = ConnectionMode.WIFI_BROWSER,
+    val hotspotRole: HotspotRole = HotspotRole.HOST,
 ) {
     val maxUploadBytes: Long
         get() = maxUploadMb.toLong().coerceIn(10L, 4096L) * 1024L * 1024L

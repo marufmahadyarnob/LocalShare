@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AppSettings
+import com.example.domain.model.ConnectionMode
+import com.example.domain.model.HotspotRole
 import com.example.domain.model.InterfaceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -27,11 +29,17 @@ class SettingsRepository(private val context: Context) {
         val SESSION_TIMEOUT_MIN = intPreferencesKey("session_timeout_minutes")
         val KEEP_SCREEN_AWAKE = booleanPreferencesKey("keep_screen_awake")
         val INTERFACE_MODE = stringPreferencesKey("interface_mode")
+        val CONNECTION_MODE = stringPreferencesKey("connection_mode")
+        val HOTSPOT_ROLE = stringPreferencesKey("hotspot_role")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val rawMode = prefs[Keys.INTERFACE_MODE]
         val mode = InterfaceMode.entries.firstOrNull { it.name == rawMode } ?: InterfaceMode.FILE_SHARING
+        val rawConnMode = prefs[Keys.CONNECTION_MODE]
+        val connMode = ConnectionMode.entries.firstOrNull { it.name == rawConnMode } ?: ConnectionMode.WIFI_BROWSER
+        val rawRole = prefs[Keys.HOTSPOT_ROLE]
+        val role = HotspotRole.entries.firstOrNull { it.name == rawRole } ?: HotspotRole.HOST
         AppSettings(
             port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
             deviceName = prefs[Keys.DEVICE_NAME]?.takeIf { it.isNotBlank() }
@@ -43,6 +51,8 @@ class SettingsRepository(private val context: Context) {
             sessionTimeoutMinutes = (prefs[Keys.SESSION_TIMEOUT_MIN] ?: 60).coerceIn(5, 720),
             keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
             interfaceMode = mode,
+            connectionMode = connMode,
+            hotspotRole = role,
         )
     }
 
@@ -84,5 +94,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateInterfaceMode(mode: InterfaceMode) {
         context.dataStore.edit { it[Keys.INTERFACE_MODE] = mode.name }
+    }
+
+    suspend fun updateConnectionMode(mode: ConnectionMode) {
+        context.dataStore.edit { it[Keys.CONNECTION_MODE] = mode.name }
+    }
+
+    suspend fun updateHotspotRole(role: HotspotRole) {
+        context.dataStore.edit { it[Keys.HOTSPOT_ROLE] = role.name }
     }
 }

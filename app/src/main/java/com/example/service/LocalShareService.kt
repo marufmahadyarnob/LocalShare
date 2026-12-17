@@ -24,6 +24,7 @@ class LocalShareService : Service() {
         const val ACTION_STOP = "com.example.action.STOP_SERVER"
         const val EXTRA_URL = "extra_url"
         const val EXTRA_GENERATION = "extra_generation"
+        const val EXTRA_HOTSPOT_MODE = "extra_hotspot_mode"
         private const val CHANNEL_ID = "localshare_server_channel"
         private const val NOTIFICATION_ID = 1042
         private const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
@@ -33,6 +34,7 @@ class LocalShareService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var isForegroundActive = false
     private var currentGeneration: Long = 0L
+    private var isHotspotForeground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -42,19 +44,27 @@ class LocalShareService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val hotspotFlag = intent?.getBooleanExtra(EXTRA_HOTSPOT_MODE, false) ?: false
         when (intent?.action) {
             ACTION_STOP -> {
                 if (!isForegroundActive) {
                     runCatching { promoteToForeground(buildNotification("Stopping LocalShare...")) }
                 }
                 releaseLocks()
-                (application as? LocalShareApplication)?.serverManager?.stopServer()
+                val app = application as? LocalShareApplication
+                if (hotspotFlag || isHotspotForeground) {
+                    app?.hotspotSessionManager?.stopHostSharing()
+                } else {
+                    app?.serverManager?.stopServer()
+                }
+                isHotspotForeground = false
                 runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 isForegroundActive = false
                 stopSelf()
                 return START_NOT_STICKY
             }
             else -> {
+                isHotspotForeground = hotspotFlag
                 val generation = intent?.getLongExtra(EXTRA_GENERATION, 0L) ?: 0L
                 if (generation > 0L) {
                     currentGeneration = generation
@@ -81,8 +91,15 @@ class LocalShareService : Service() {
 
     override fun onDestroy() {
         isForegroundActive = false
+        val wasHotspot = isHotspotForeground
+        isHotspotForeground = false
         releaseLocks()
-        (application as? LocalShareApplication)?.serverManager?.onServiceDestroyed(currentGeneration)
+        val app = application as? LocalShareApplication
+        if (wasHotspot) {
+            app?.hotspotSessionManager?.stopHostSharing()
+        } else {
+            app?.serverManager?.onServiceDestroyed(currentGeneration)
+        }
         super.onDestroy()
     }
 

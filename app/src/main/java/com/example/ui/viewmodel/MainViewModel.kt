@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LocalShareApplication
+import com.example.chat.model.ChatAttachment
 import com.example.chat.model.ChatConversation
 import com.example.chat.model.ChatIds
 import com.example.chat.model.ChatMessage
@@ -21,7 +22,9 @@ import com.example.chat.model.SenderRole
 import com.example.chat.storage.ChatMediaStorage
 import com.example.domain.model.AppSettings
 import com.example.domain.model.ClientSessionInfo
+import com.example.domain.model.ConnectionMode
 import com.example.domain.model.FileOrigin
+import com.example.domain.model.HotspotRole
 import com.example.domain.model.InterfaceMode
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.PendingUploadItem
@@ -30,6 +33,12 @@ import com.example.domain.model.SharedFileItem
 import com.example.domain.model.SharedTextItem
 import com.example.domain.model.TextSender
 import com.example.domain.model.TransferRecord
+import com.example.hotspot.HotspotDiagnosticsSnapshot
+import com.example.hotspot.HotspotGuestState
+import com.example.hotspot.HotspotHostState
+import com.example.p2p.P2pGuestConnectionStatus
+import com.example.p2p.P2pRemoteFileItem
+import com.example.p2p.P2pTransferItem
 import com.example.qr.QrManager
 import com.example.security.SecurityValidator
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,9 +68,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val transferManager = app.transferManager
     private val settingsRepository = app.settingsRepository
     private val chatManager = app.chatManager
+    private val hotspotSessionManager = app.hotspotSessionManager
 
     val serverState: StateFlow<ServerState> = serverManager.serverState
     val networkState: StateFlow<NetworkSnapshot> = networkManager.networkState
+    val hotspotHostState: StateFlow<HotspotHostState> = hotspotSessionManager.hostState
+    val hotspotGuestState: StateFlow<HotspotGuestState> = hotspotSessionManager.guestState
+    val hotspotDiagnostics: StateFlow<HotspotDiagnosticsSnapshot> = hotspotSessionManager.diagnostics
+    val hotspotTransfers: StateFlow<List<P2pTransferItem>> = hotspotSessionManager.p2pTransfers
+    val hotspotRemoteFiles: StateFlow<List<P2pRemoteFileItem>> = hotspotSessionManager.remoteHostFiles
     val files: StateFlow<List<SharedFileItem>> = fileManager.files
     val pendingUploads: StateFlow<List<PendingUploadItem>> = fileManager.pendingUploads
     val texts: StateFlow<List<SharedTextItem>> = textShareRepository.texts
@@ -75,6 +91,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chatPreferences: StateFlow<ChatPreferences> = chatManager.preferences
     val wsConnectedCount: StateFlow<Int> = chatManager.wsConnectedCount
 
+    private val guestChatManager = hotspotSessionManager.guestChatManager
+    val hotspotGuestPeerId: String = hotspotSessionManager.localGuestPeerId
+    val hotspotGuestConversations: StateFlow<List<ChatConversation>> =
+        guestChatManager?.conversations ?: MutableStateFlow<List<ChatConversation>>(emptyList()).asStateFlow()
+    val hotspotGuestActiveConversationId: StateFlow<String?> =
+        guestChatManager?.activeConversationId ?: MutableStateFlow<String?>(null).asStateFlow()
+    val hotspotGuestTypingPeers: StateFlow<Map<String, String>> =
+        guestChatManager?.typingPeers ?: MutableStateFlow<Map<String, String>>(emptyMap()).asStateFlow()
+
+    val hotspotChatAttachmentTransfers: StateFlow<Map<String, P2pTransferItem>> =
+        hotspotSessionManager.p2pTransfers
+            .map { list ->
+                val ordered = list.sortedByDescending { it.startedAtMs }
+                val map = LinkedHashMap<String, P2pTransferItem>()
+                for (item in ordered) {
+                    item.chatAttachmentId?.takeIf { it.isNotBlank() }?.let { attId ->
+                        map.putIfAbsent(attId, item)
+                    }
+                    item.chatClientMsgId?.takeIf { it.isNotBlank() }?.let { clientId ->
+                        map.putIfAbsent(clientId, item)
+                    }
+                }
+                map
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyMap(),
+            )
+
     val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -83,6 +129,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _qrBitmap = MutableStateFlow<ImageBitmap?>(null)
     val qrBitmap: StateFlow<ImageBitmap?> = _qrBitmap.asStateFlow()
+
+    private val _hotspotQrBitmap = MutableStateFlow<ImageBitmap?>(null)
+    val hotspotQrBitmap: StateFlow<ImageBitmap?> = _hotspotQrBitmap.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -93,6 +142,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             serverState.collectLatest { state ->
                 val payload = state.qrPayload
                 _qrBitmap.value = if (!payload.isNullOrBlank()) {
+                    QrManager.generateQrBitmap(payload, sizePx = 640)
+                } else {
+                    null
+                }
+            }
+        }
+        viewModelScope.launch {
+            hotspotHostState.collectLatest { state ->
+                val payload = state.qrPayloadUri
+                _hotspotQrBitmap.value = if (!payload.isNullOrBlank()) {
                     QrManager.generateQrBitmap(payload, sizePx = 640)
                 } else {
                     null
@@ -129,6 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHostAppForeground(isForeground: Boolean) {
         chatManager.setHostAppForeground(isForeground)
+        guestChatManager?.setAppForeground(isForeground)
     }
 
     fun observeParticipants(conversationId: String): Flow<List<ChatParticipant>> {
@@ -609,6 +669,333 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- Hotspot Guest Chat actions ----
+
+    fun observeGuestMessages(conversationId: String, limit: Int): Flow<List<ChatMessage>> {
+        return guestChatManager?.observeMessages(conversationId, limit)
+            ?: chatManager.observeMessages(conversationId, limit, hotspotGuestPeerId)
+    }
+
+    suspend fun hasOlderGuestMessages(conversationId: String, oldestCreatedAtMs: Long): Boolean {
+        return chatManager.getMessagesPage(conversationId, oldestCreatedAtMs, 1, hotspotGuestPeerId).isNotEmpty()
+    }
+
+    suspend fun searchGuestChatMessages(conversationId: String, query: String): List<ChatMessage> {
+        return guestChatManager?.searchMessages(conversationId, query)
+            ?: chatManager.searchMessages(conversationId, query, hotspotGuestPeerId)
+    }
+
+    fun setActiveGuestChatConversation(conversationId: String?) {
+        guestChatManager?.setActiveConversation(conversationId)
+    }
+
+    fun sendGuestChatMessage(
+        conversationId: String,
+        body: String,
+        messageType: ChatMessageType = ChatMessageType.TEXT,
+        replyToMessageId: String? = null,
+        topicName: String? = null,
+        isSilent: Boolean = false,
+    ) {
+        val mgr = guestChatManager ?: return
+        if (body.isBlank()) return
+        viewModelScope.launch {
+            val saved = mgr.sendTextMessage(
+                conversationId = conversationId,
+                rawBody = body,
+                messageType = messageType,
+                replyToMessageId = replyToMessageId,
+                topicName = topicName,
+                isSilent = isSilent,
+            )
+            if (saved == null) {
+                _toastEvents.tryEmit("Unable to send message")
+            } else if (!mgr.isHostConnected.value) {
+                _toastEvents.tryEmit("Saved offline — will send when Host reconnects")
+            }
+        }
+    }
+
+    fun sendGuestSticker(
+        conversationId: String,
+        stickerId: String,
+        replyToMessageId: String? = null,
+        topicName: String? = null,
+        isSilent: Boolean = false,
+    ) {
+        val sticker = ChatStickers.findById(stickerId) ?: return
+        sendGuestChatMessage(
+            conversationId = conversationId,
+            body = sticker.id,
+            messageType = ChatMessageType.STICKER,
+            replyToMessageId = replyToMessageId,
+            topicName = topicName,
+            isSilent = isSilent,
+        )
+    }
+
+    fun sendGuestChatMediaUris(
+        conversationId: String,
+        uris: List<Uri>,
+        caption: String = "",
+        isViewOnce: Boolean = false,
+        replyToMessageId: String? = null,
+        topicName: String? = null,
+        isSilent: Boolean = false,
+    ) {
+        val mgr = guestChatManager ?: return
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val maxBytes = settings.value.maxUploadBytes
+            var queuedCount = 0
+            for ((index, uri) in uris.withIndex()) {
+                val imported = withContext(Dispatchers.IO) {
+                    app.chatMediaStorage.importFromUri(
+                        contentResolver = app.contentResolver,
+                        uri = uri,
+                        maxBytes = maxBytes,
+                        fallbackName = "attachment_${index + 1}",
+                    )
+                }
+                if (imported == null) {
+                    _toastEvents.tryEmit("Skipped file exceeding limit or storage")
+                    continue
+                }
+                val msgType = when {
+                    imported.displayName.endsWith(".gif", ignoreCase = true) || imported.mimeType == "image/gif" -> ChatMessageType.GIF
+                    imported.mimeType.startsWith("image/") -> ChatMessageType.IMAGE
+                    imported.mimeType.startsWith("video/") -> ChatMessageType.VIDEO
+                    imported.mimeType.startsWith("audio/") -> ChatMessageType.AUDIO
+                    else -> ChatMessageType.FILE
+                }
+                val itemCaption = if (index == 0) caption else ""
+                val allowViewOnce = isViewOnce && (msgType == ChatMessageType.IMAGE || msgType == ChatMessageType.VIDEO || msgType == ChatMessageType.GIF)
+                val saved = mgr.sendAttachmentMessage(
+                    conversationId = conversationId,
+                    importedFile = imported,
+                    messageType = msgType,
+                    caption = itemCaption,
+                    durationMs = 0L,
+                    isViewOnce = allowViewOnce,
+                    replyToMessageId = if (index == 0) replyToMessageId else null,
+                    topicName = topicName,
+                    isSilent = isSilent,
+                )
+                if (saved != null) queuedCount++ else imported.file.delete()
+            }
+            if (queuedCount > 0 && !mgr.isHostConnected.value) {
+                _toastEvents.tryEmit("Media queued offline — will upload when Host reconnects")
+            }
+        }
+    }
+
+    fun sendGuestVoiceNote(
+        conversationId: String,
+        audioFile: File,
+        durationMs: Long,
+        replyToMessageId: String? = null,
+        topicName: String? = null,
+        isSilent: Boolean = false,
+    ) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            if (!audioFile.exists() || audioFile.length() <= 0L) {
+                runCatching { audioFile.delete() }
+                _toastEvents.tryEmit("Voice recording was empty")
+                return@launch
+            }
+            val committed = withContext(Dispatchers.IO) {
+                val file = app.chatMediaStorage.commitTempFile(
+                    audioFile,
+                    "voice_${System.currentTimeMillis()}.m4a",
+                )
+                ChatMediaStorage.ImportedUriFile(
+                    file = file,
+                    displayName = file.name,
+                    mimeType = "audio/mp4",
+                    sizeBytes = file.length(),
+                )
+            }
+            val saved = mgr.sendAttachmentMessage(
+                conversationId = conversationId,
+                importedFile = committed,
+                messageType = ChatMessageType.VOICE,
+                caption = "",
+                durationMs = durationMs.coerceAtLeast(0L),
+                isViewOnce = false,
+                replyToMessageId = replyToMessageId,
+                topicName = topicName,
+                isSilent = isSilent,
+            )
+            if (saved == null) {
+                committed.file.delete()
+                _toastEvents.tryEmit("Unable to send voice note")
+            }
+        }
+    }
+
+    fun retryFailedGuestMessage(message: ChatMessage) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val ok = mgr.retryFailedMessage(message)
+            if (!ok) {
+                _toastEvents.tryEmit("Connect to the Host first to resend")
+            }
+        }
+    }
+
+    fun retryGuestAttachmentDownload(conversationId: String, attachment: ChatAttachment) {
+        val mgr = guestChatManager ?: return
+        val ok = mgr.retryAttachmentDownload(conversationId, attachment)
+        if (!ok) {
+            _toastEvents.tryEmit("Connect to the Host first to download attachment")
+        }
+    }
+
+    fun cancelHotspotChatTransfer(transferId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.cancelTransfer(transferId)
+        }
+    }
+
+    fun editGuestMessage(messageId: String, newBody: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.editMessage(messageId, newBody)
+            if (updated == null) _toastEvents.tryEmit("Unable to edit message")
+        }
+    }
+
+    fun deleteGuestMessage(messageId: String, forEveryone: Boolean) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = if (forEveryone) {
+                mgr.deleteMessageForEveryone(messageId)
+            } else {
+                mgr.deleteMessageForSelf(messageId)
+            }
+            if (updated == null) _toastEvents.tryEmit("Unable to delete message")
+        }
+    }
+
+    fun toggleGuestPinMessage(messageId: String, desiredPinned: Boolean? = null) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.togglePinMessage(messageId, desiredPinned)
+            if (updated != null) {
+                _toastEvents.tryEmit(if (updated.isPinned) "Message pinned" else "Message unpinned")
+            }
+        }
+    }
+
+    fun toggleGuestReaction(messageId: String, emoji: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            mgr.toggleReaction(messageId, emoji)
+        }
+    }
+
+    fun forwardGuestMessages(messageIds: List<String>, targetConversationId: String) {
+        val mgr = guestChatManager ?: return
+        if (messageIds.isEmpty()) return
+        val ok = mgr.forwardMessages(messageIds, targetConversationId)
+        _toastEvents.tryEmit(if (ok) "Forwarded ${messageIds.size} message${if (messageIds.size == 1) "" else "s"}" else "Connect to Host to forward")
+    }
+
+    fun setGuestChatAutoDelete(conversationId: String, seconds: Int) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.setConversationAutoDelete(conversationId, seconds)
+            if (updated != null) {
+                val label = ChatStickers.autoDeletePresets.firstOrNull { it.first == seconds }?.second ?: "${seconds}s"
+                _toastEvents.tryEmit(if (seconds <= 0) "Disappearing messages off" else "Auto-delete set to $label")
+            }
+        }
+    }
+
+    fun markViewOnceViewedByGuest(attachmentId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            mgr.markAttachmentViewOnceViewed(attachmentId)
+        }
+    }
+
+    fun setGuestChatTyping(conversationId: String, isTyping: Boolean) {
+        guestChatManager?.sendTyping(conversationId, isTyping)
+    }
+
+    fun markGuestChatRead(conversationId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch { mgr.markConversationRead(conversationId) }
+    }
+
+    fun saveGuestChatDraft(conversationId: String, draft: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch { mgr.updateDraft(conversationId, draft) }
+    }
+
+    fun togglePinGuestChat(conversationId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.togglePinConversation(conversationId)
+            if (updated != null) _toastEvents.tryEmit(if (updated.isPinned) "Chat pinned" else "Chat unpinned")
+        }
+    }
+
+    fun toggleArchiveGuestChat(conversationId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.toggleArchiveConversation(conversationId)
+            if (updated != null) _toastEvents.tryEmit(if (updated.isArchived) "Chat archived" else "Chat unarchived")
+        }
+    }
+
+    fun toggleMuteGuestChat(conversationId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.toggleMuteConversation(conversationId)
+            if (updated != null) _toastEvents.tryEmit(if (updated.isMuted) "Notifications muted" else "Notifications unmuted")
+        }
+    }
+
+    fun toggleMarkUnreadGuestChat(conversationId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch { mgr.toggleMarkUnread(conversationId) }
+    }
+
+    fun renameGuestChatPeer(conversationId: String, nickname: String?) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            val updated = mgr.renameConversationPeer(conversationId, nickname)
+            if (updated != null) {
+                _toastEvents.tryEmit(
+                    if (nickname.isNullOrBlank()) "Nickname reset" else "Renamed to ${updated.effectiveTitle}",
+                )
+            }
+        }
+    }
+
+    fun deleteGuestChatConversation(conversationId: String) {
+        val mgr = guestChatManager ?: return
+        viewModelScope.launch {
+            mgr.deleteConversation(conversationId)
+            _toastEvents.tryEmit("Conversation deleted")
+        }
+    }
+
+    fun joinHotspotGroupByCode(inviteCode: String) {
+        val mgr = guestChatManager ?: return
+        val clean = inviteCode.trim()
+        if (clean.isEmpty()) {
+            _toastEvents.tryEmit("Enter a valid group invite code")
+            return
+        }
+        val ok = mgr.joinGroupByInviteCode(clean)
+        _toastEvents.tryEmit(
+            if (ok) "Joining group with code $clean..." else "Connect to the Host first to join a group",
+        )
+    }
+
     // ---- File Sharing actions ----
 
     fun addHostFiles(uris: List<Uri>) {
@@ -684,19 +1071,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingShare(uris: List<Uri>, sharedText: String?) {
         val networkReady = networkState.value.isReadyForLan
+        val isWifiMode = settings.value.connectionMode == ConnectionMode.WIFI_BROWSER
         if (uris.isNotEmpty()) {
             viewModelScope.launch {
                 val count = fileManager.addHostSafUris(uris)
                 if (count > 0) {
                     _toastEvents.tryEmit("Added $count shared file${if (count == 1) "" else "s"}")
                 }
-                if (networkState.value.isReadyForLan && !serverState.value.isActiveOrPrepared) {
+                if (isWifiMode && networkState.value.isReadyForLan && !serverState.value.isActiveOrPrepared) {
                     serverManager.startServer()
                 }
             }
         } else if (!sharedText.isNullOrBlank()) {
             sendHostText(sharedText)
-            if (networkReady && !serverState.value.isActiveOrPrepared) {
+            if (isWifiMode && networkReady && !serverState.value.isActiveOrPrepared) {
                 serverManager.startServer()
             }
         }
@@ -881,6 +1269,174 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (mode == InterfaceMode.CHAT) "Switched to Chat Mode" else "Switched to File Sharing Mode",
             )
         }
+    }
+
+    fun updateConnectionMode(mode: ConnectionMode) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (mode == ConnectionMode.HOTSPOT_P2P) {
+                    serverManager.stopServer()
+                } else {
+                    hotspotSessionManager.shutdownAll()
+                }
+            }
+            settingsRepository.updateConnectionMode(mode)
+            _toastEvents.tryEmit(
+                if (mode == ConnectionMode.HOTSPOT_P2P) "Switched to Hotspot P2P Mode"
+                else "Switched to Wi-Fi Mode",
+            )
+        }
+    }
+
+    fun updateHotspotRole(role: HotspotRole) {
+        viewModelScope.launch {
+            settingsRepository.updateHotspotRole(role)
+        }
+    }
+
+    fun refreshHotspotDiagnostics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.refreshNetworkDiagnostics()
+        }
+    }
+
+    fun hotspotSettingsIntents(): List<android.content.Intent> =
+        hotspotSessionManager.buildOpenHotspotSettingsIntents()
+
+    fun wifiSettingsIntent(): android.content.Intent =
+        hotspotSessionManager.buildOpenWifiSettingsIntent()
+
+    fun startHotspotHostSharing() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                hotspotSessionManager.startHostSharing()
+            }
+            if (!result.isSharingActive) {
+                _toastEvents.tryEmit(result.statusMessage)
+            }
+        }
+    }
+
+    fun stopHotspotHostSharing() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.stopHostSharing()
+        }
+    }
+
+    fun disconnectHotspotPeer(ip: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.disconnectPeerByIp(ip)
+        }
+        _toastEvents.tryEmit("Disconnected $ip")
+    }
+
+    fun blockHotspotPeer(ip: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.blockPeerIp(ip)
+        }
+        _toastEvents.tryEmit("Blocked $ip")
+    }
+
+    fun startHotspotGuestScanning() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.startGuestScanning()
+        }
+    }
+
+    fun stopHotspotGuestScanning() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.stopGuestScanning()
+        }
+    }
+
+    fun connectHotspotGuestQr(rawQr: String) {
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) {
+                hotspotSessionManager.connectGuestWithQr(rawQr)
+            }
+            if (info.status == P2pGuestConnectionStatus.CONNECTED) {
+                _toastEvents.tryEmit("Connected to ${info.hostName ?: info.hostIp}")
+            } else {
+                _toastEvents.tryEmit(info.errorMessage ?: "QR pairing failed")
+            }
+        }
+    }
+
+    fun connectHotspotGuestManual(hostIp: String, port: Int, pairingToken: String?) {
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) {
+                hotspotSessionManager.connectGuestManual(hostIp, port, pairingToken)
+            }
+            if (info.status == P2pGuestConnectionStatus.CONNECTED) {
+                _toastEvents.tryEmit("Connected to ${info.hostName ?: info.hostIp}")
+            } else {
+                _toastEvents.tryEmit(info.errorMessage ?: "Connection failed")
+            }
+        }
+    }
+
+    fun disconnectHotspotGuest() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.disconnectGuest()
+        }
+    }
+
+    fun refreshHotspotRemoteFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.refreshRemoteHostFiles()
+        }
+    }
+
+    fun sendHotspotGuestFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val queued = withContext(Dispatchers.IO) {
+                hotspotSessionManager.sendGuestUris(uris)
+            }
+            if (queued.isNotEmpty()) {
+                _toastEvents.tryEmit("Queued ${queued.size} file${if (queued.size == 1) "" else "s"} to send")
+            } else {
+                _toastEvents.tryEmit("Unable to read selected files")
+            }
+        }
+    }
+
+    fun downloadHotspotRemoteFiles(files: List<P2pRemoteFileItem>) {
+        if (files.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val queued = hotspotSessionManager.downloadRemoteFiles(files)
+            if (queued.isNotEmpty()) {
+                _toastEvents.tryEmit("Downloading ${queued.size} file${if (queued.size == 1) "" else "s"}")
+            }
+        }
+    }
+
+    fun pauseHotspotTransfer(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.pauseTransfer(id)
+        }
+    }
+
+    fun resumeHotspotTransfer(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.resumeTransfer(id)
+        }
+    }
+
+    fun retryHotspotTransfer(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.retryTransfer(id)
+        }
+    }
+
+    fun cancelHotspotTransfer(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            hotspotSessionManager.cancelTransfer(id)
+        }
+    }
+
+    fun clearFinishedHotspotTransfers() {
+        hotspotSessionManager.clearFinishedTransfers()
     }
 
     fun updatePort(port: Int) {

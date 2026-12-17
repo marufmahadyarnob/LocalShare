@@ -10,4 +10,13 @@
     <string name="cd_restart_server">Restart server</string>
     <string name="cd_settings">Open settings</string>
     <string name="cd_back">Navigate back</string>
+    <string name="cd_scan_qr">Scan Host pairing QR code</string>
+    <string name="cd_hotspot_settings">Open Android hotspot settings</string>
+    <string name="cd_wifi_settings">Open Android Wi-Fi settings</string>
+    <string name="cd_copy_diagnostics">Copy network diagnostics report</string>
+    <string name="cd_refresh_diagnostics">Refresh network diagnostics</string>
+    <string name="hotspot_mode_title">Hotspot Mode</string>
+    <string name="wifi_mode_title">Wi-Fi Mode</string>
+    <string name="network_diagnostics_title">Network Diagnostics</string>
+    <string name="copy_diagnostics">Copy Diagnostics</string>
 </resources>

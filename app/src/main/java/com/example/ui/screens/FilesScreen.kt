@@ -64,6 +64,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -300,7 +304,7 @@ fun FilesScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                     titleContentColor = PrimaryText,
                     navigationIconContentColor = PrimaryText,
                 ),
@@ -310,6 +314,15 @@ fun FilesScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricBlue.copy(alpha = 0.09f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -353,9 +366,13 @@ fun FilesScreen(
                                 .height(48.dp)
                                 .testTag("files_pick_media_button"),
                             shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, BorderSlate),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MidnightSurface,
+                                contentColor = PrimaryText,
+                            ),
+                            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.42f)),
                         ) {
-                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = SuccessGreen, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.size(6.dp))
                             Text("Media")
                         }
@@ -368,9 +385,13 @@ fun FilesScreen(
                                     .height(48.dp)
                                     .testTag("share_text_button"),
                                 shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, BorderSlate),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MidnightSurface,
+                                    contentColor = PrimaryText,
+                                ),
+                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.42f)),
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.size(6.dp))
                                 Text("Text")
                             }

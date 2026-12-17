@@ -51,12 +51,15 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -94,6 +97,9 @@ import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ServerState
 import com.example.domain.model.ServerStatus
 import com.example.domain.model.WifiConnectionStatus
+import com.example.hotspot.HotspotGuestState
+import com.example.hotspot.HotspotHostState
+import com.example.p2p.P2pGuestConnectionStatus
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -443,6 +449,298 @@ fun ChatServerStatusBanner(
     }
 }
 
+@Composable
+fun HotspotChatStatusBanner(
+    isHotspotGuest: Boolean,
+    hostState: HotspotHostState?,
+    guestState: HotspotGuestState?,
+    hasActiveQr: Boolean,
+    onStartHostSharing: () -> Unit,
+    onStopHostSharing: () -> Unit,
+    onOpenQr: () -> Unit,
+    onCopyPairingUri: () -> Unit,
+    onSwitchToFiles: () -> Unit,
+) {
+    if (isHotspotGuest) {
+        val info = guestState?.connectionInfo
+        val status = info?.status ?: P2pGuestConnectionStatus.DISCONNECTED
+        val isConnected = status == P2pGuestConnectionStatus.CONNECTED
+        val isConnecting = status == P2pGuestConnectionStatus.CONNECTING
+
+        val accent = when {
+            isConnected -> SuccessGreen
+            isConnecting -> WarningAmber
+            else -> ElectricBlue
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("hotspot_chat_guest_banner"),
+            shape = RoundedCornerShape(18.dp),
+            color = MidnightSurface,
+            border = BorderStroke(1.dp, if (isConnected) SuccessGreen.copy(alpha = 0.36f) else BorderSlate),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.2.dp, accent),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isConnecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = WarningAmber,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.WifiTethering,
+                                contentDescription = if (isConnected) "Connected to Host" else "Not connected to Host",
+                                tint = accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            isConnected -> "Connected • ${info?.hostName ?: "Host"}"
+                            isConnecting -> "Connecting to Host..."
+                            else -> "Hotspot Host Disconnected"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isConnected) SuccessGreen else PrimaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = when {
+                            isConnected && !info?.hostIp.isNullOrBlank() -> "${info?.hostIp}:${info?.hostPort}"
+                            isConnecting -> "Verifying secure pairing session..."
+                            else -> guestState?.statusMessage ?: "Connect to the Host hotspot to chat and sync"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isConnected) ElectricBlue else SecondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClick = onSwitchToFiles)
+                        .testTag("hotspot_chat_guest_connect_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isConnected) MidnightElevatedSurface else ElectricBlue.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, if (isConnected) BorderSlate else ElectricBlue.copy(alpha = 0.5f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isConnected) Icons.Rounded.Link else Icons.Rounded.QrCode2,
+                            contentDescription = if (isConnected) "Open Files" else "Connect to Host",
+                            tint = if (isConnected) PrimaryText else ElectricBlue,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (isConnected) "Files" else "Connect",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isConnected) PrimaryText else ElectricBlue,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val isSharing = hostState?.isSharingActive == true
+    val uriText = hostState?.qrPayloadUri
+    val hasUri = !uriText.isNullOrBlank()
+    val hostIp = hostState?.selectedHostIp
+    val hostPort = hostState?.boundPort
+
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600L)
+            copied = false
+        }
+    }
+
+    val btnColor by animateColorAsState(
+        targetValue = if (isSharing) SuccessGreen else ErrorRed,
+        label = "hotspot_chat_host_btn_color",
+    )
+
+    val pulse = rememberInfiniteTransition(label = "hotspot_chat_pulse")
+    val pulseVal by pulse.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "hotspot_chat_pulse_val",
+    )
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hotspot_chat_host_banner"),
+        shape = RoundedCornerShape(18.dp),
+        color = MidnightSurface,
+        border = BorderStroke(1.dp, if (isSharing) SuccessGreen.copy(alpha = 0.36f) else BorderSlate),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(48.dp),
+            ) {
+                if (isSharing) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .graphicsLayer {
+                                val sc = 1f + pulseVal * 0.22f
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = (1f - pulseVal) * 0.38f
+                            }
+                            .border(1.5.dp, SuccessGreen, CircleShape),
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClick = if (isSharing) onStopHostSharing else onStartHostSharing,
+                        )
+                        .testTag("hotspot_chat_host_power_button"),
+                    shape = CircleShape,
+                    color = btnColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.2.dp, btnColor),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = if (isSharing) "Stop hotspot sharing" else "Start hotspot sharing",
+                            tint = btnColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                val peerCount = hostState?.connectedPeers?.size ?: 0
+                Text(
+                    text = if (isSharing) {
+                        if (peerCount > 0) "Hotspot Chat Live • $peerCount peer${if (peerCount == 1) "" else "s"}"
+                        else "Hotspot Chat Ready"
+                    } else {
+                        "Hotspot P2P Chat Offline"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isSharing) SuccessGreen else PrimaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when {
+                        isSharing && !hostIp.isNullOrBlank() && hostPort != null -> "$hostIp:$hostPort • Tap QR to pair"
+                        else -> hostState?.statusMessage ?: "Enable Mobile Hotspot and tap power"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isSharing && !hostIp.isNullOrBlank()) ElectricBlue else SecondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = hasActiveQr, role = Role.Button, onClick = onOpenQr)
+                    .testTag("hotspot_chat_qr_button"),
+                shape = RoundedCornerShape(12.dp),
+                color = MidnightElevatedSurface,
+                border = BorderStroke(1.dp, if (hasActiveQr) ElectricBlue.copy(alpha = 0.45f) else BorderSlate),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCode2,
+                        contentDescription = "Show pairing QR code",
+                        tint = if (hasActiveQr) ElectricBlue else SecondaryText.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                        enabled = hasUri,
+                        role = Role.Button,
+                        onClick = {
+                            copied = true
+                            onCopyPairingUri()
+                        },
+                    )
+                    .testTag("hotspot_chat_copy_link_button"),
+                shape = RoundedCornerShape(12.dp),
+                color = if (copied) SuccessGreen.copy(alpha = 0.16f) else MidnightElevatedSurface,
+                border = BorderStroke(1.dp, if (copied) SuccessGreen else BorderSlate),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AnimatedContent(
+                        targetState = copied,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "hotspot_chat_copy_icon",
+                    ) { isCopied ->
+                        Icon(
+                            imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy pairing link",
+                            tint = if (isCopied) SuccessGreen else if (hasUri) ElectricBlue else SecondaryText.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ChatMessageComposer(
@@ -462,6 +760,7 @@ fun ChatMessageComposer(
     editingBodyPreview: String? = null,
     onCancelReplyOrEdit: () -> Unit = {},
     isEmojiTrayOpen: Boolean = false,
+    showSendOptions: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
     onInputFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -703,7 +1002,7 @@ fun ChatMessageComposer(
                         }
 
                         AnimatedVisibility(
-                            visible = canSend && !isEditing,
+                            visible = showSendOptions && canSend && !isEditing,
                             enter = fadeIn() + expandHorizontally(),
                             exit = fadeOut() + shrinkHorizontally(),
                         ) {

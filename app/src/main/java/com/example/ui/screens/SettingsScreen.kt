@@ -1,8 +1,20 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,30 +28,45 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LockPerson
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -47,7 +74,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -58,6 +84,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -65,14 +96,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.domain.model.AppSettings
+import com.example.domain.model.ConnectionMode
+import com.example.domain.model.HotspotRole
 import com.example.domain.model.InterfaceMode
 import com.example.security.SecurityValidator
+import com.example.ui.components.ConnectionModeSettingsCard
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -88,6 +123,8 @@ import com.example.ui.theme.WarningAmber
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    onUpdateConnectionMode: (ConnectionMode) -> Unit = {},
+    onUpdateHotspotRole: (HotspotRole) -> Unit = {},
     onUpdateInterfaceMode: (InterfaceMode) -> Unit = {},
     onUpdatePort: (Int) -> Unit,
     onUpdateDeviceName: (String) -> Unit,
@@ -118,7 +155,29 @@ fun SettingsScreen(
         containerColor = MidnightBackground,
         topBar = {
             TopAppBar(
-                title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(34.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            color = ElectricBlue.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.32f)),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        Text("Settings", style = MaterialTheme.typography.titleLarge)
+                    }
+                },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -131,7 +190,7 @@ fun SettingsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                     titleContentColor = PrimaryText,
                     navigationIconContentColor = PrimaryText,
                 ),
@@ -141,6 +200,15 @@ fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricBlue.copy(alpha = 0.09f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -152,53 +220,121 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 item {
-                    SettingsCard(title = "Interface Mode") {
-                        FlowRow(
+                    ConnectionModeSettingsCard(
+                        connectionMode = settings.connectionMode,
+                        hotspotRole = settings.hotspotRole,
+                        onSelectConnectionMode = onUpdateConnectionMode,
+                        onSelectHotspotRole = onUpdateHotspotRole,
+                    )
+                }
+
+                item {
+                    val isHotspot = settings.connectionMode == ConnectionMode.HOTSPOT_P2P
+                    val isHotspotGuest = isHotspot && settings.hotspotRole == HotspotRole.GUEST
+                    SettingsCard(
+                        icon = Icons.Rounded.Tune,
+                        title = "Interface Mode",
+                        subtitle = when {
+                            isHotspot && settings.interfaceMode == InterfaceMode.CHAT ->
+                                "Native peer-to-peer Hotspot messaging active"
+                            isHotspot ->
+                                "Direct app-to-app Hotspot file sharing"
+                            settings.interfaceMode == InterfaceMode.CHAT ->
+                                "Real-time Telegram-style Wi-Fi messaging active"
+                            else ->
+                                "Local file sharing, ZIP archives & text snippets"
+                        },
+                        highlightAccent = ElectricBlue,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SelectChip(
+                            InterfaceModeTile(
                                 selected = settings.interfaceMode == InterfaceMode.FILE_SHARING,
-                                label = "File Sharing",
+                                title = "File Sharing",
+                                caption = if (isHotspot) "Direct P2P files" else "Files, media & notes",
                                 icon = Icons.Rounded.FolderOpen,
+                                accent = ElectricBlue,
                                 tag = "interface_mode_file_sharing_chip",
                                 onClick = { onUpdateInterfaceMode(InterfaceMode.FILE_SHARING) },
+                                modifier = Modifier.weight(1f),
                             )
-                            SelectChip(
+                            InterfaceModeTile(
                                 selected = settings.interfaceMode == InterfaceMode.CHAT,
-                                label = "Chat Mode",
+                                title = "Chat Mode",
+                                caption = if (isHotspot) "Direct P2P, groups & media" else "Direct, groups & voice",
                                 icon = Icons.Rounded.Forum,
+                                accent = SuccessGreen,
                                 tag = "interface_mode_chat_chip",
                                 onClick = { onUpdateInterfaceMode(InterfaceMode.CHAT) },
+                                modifier = Modifier.weight(1f),
                             )
                         }
-                        Text(
-                            text = if (settings.interfaceMode == InterfaceMode.CHAT) {
-                                "Real-time Wi-Fi messaging for Host and browser Guests. All existing File Sharing data remains preserved."
-                            } else {
-                                "Wi-Fi file sharing, ZIP downloads, previews, and quick text snippets."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SecondaryText,
-                        )
-                        AnimatedVisibility(visible = settings.interfaceMode == InterfaceMode.CHAT) {
-                            OutlinedButton(
-                                onClick = onOpenChatControls,
+
+                        AnimatedVisibility(
+                            visible = settings.interfaceMode == InterfaceMode.CHAT && !isHotspotGuest,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+                        ) {
+                            Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .clickable(role = Role.Button, onClick = onOpenChatControls)
                                     .testTag("settings_open_chat_controls_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(15.dp),
+                                color = ElectricBlue.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.36f)),
                             ) {
-                                Text("Open Chat Control Panel", color = ElectricBlue)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = null,
+                                            tint = ElectricBlue,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Open Chat Control Panel",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = ElectricBlue,
+                                            )
+                                            Text(
+                                                text = "Wallpapers, bubbles, identity & broadcast",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SecondaryText,
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = ElectricBlue,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
                 item {
-                    SettingsCard(title = "Device & Port") {
+                    SettingsCard(
+                        icon = Icons.Rounded.Router,
+                        title = "Device & Port",
+                        subtitle = "Host identity and HTTP server port on your Wi-Fi",
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -211,12 +347,22 @@ fun SettingsScreen(
                                     .weight(1f)
                                     .testTag("settings_device_name_input"),
                                 label = { Text("Device name") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Devices,
+                                        contentDescription = null,
+                                        tint = SecondaryText,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
                                 singleLine = true,
                                 isError = !isDeviceNameValid,
                                 shape = RoundedCornerShape(16.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = ElectricBlue,
                                     unfocusedBorderColor = BorderSlate,
+                                    focusedContainerColor = MidnightBackground,
+                                    unfocusedContainerColor = MidnightBackground,
                                     focusedTextColor = PrimaryText,
                                     unfocusedTextColor = PrimaryText,
                                 ),
@@ -260,6 +406,8 @@ fun SettingsScreen(
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = ElectricBlue,
                                     unfocusedBorderColor = BorderSlate,
+                                    focusedContainerColor = MidnightBackground,
+                                    unfocusedContainerColor = MidnightBackground,
                                     focusedTextColor = PrimaryText,
                                     unfocusedTextColor = PrimaryText,
                                 ),
@@ -295,7 +443,11 @@ fun SettingsScreen(
                 }
 
                 item {
-                    SettingsCard(title = "Upload Size Limit") {
+                    SettingsCard(
+                        icon = Icons.Rounded.CloudUpload,
+                        title = "Upload Size Limit",
+                        subtitle = "Maximum size per browser upload",
+                    ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -313,7 +465,11 @@ fun SettingsScreen(
                 }
 
                 item {
-                    SettingsCard(title = "Session Timeout") {
+                    SettingsCard(
+                        icon = Icons.Rounded.Timer,
+                        title = "Session Timeout",
+                        subtitle = "Idle expiry duration for browser guest sessions",
+                    ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -331,79 +487,109 @@ fun SettingsScreen(
                 }
 
                 item {
-                    SettingsCard(title = "Preferences") {
+                    SettingsCard(
+                        icon = Icons.Rounded.Security,
+                        title = "Security & Preferences",
+                        subtitle = "Access guardrails and device behavior",
+                    ) {
                         ToggleRow(
+                            icon = Icons.Rounded.Key,
                             label = "Require session token",
+                            subtitle = "Guests must enter a token or scan QR to connect",
                             checked = settings.requireSessionToken,
                             tag = "toggle_require_session_token",
                             onCheckedChange = onUpdateRequireSessionToken,
                         )
-                        AnimatedVisibility(visible = settings.requireSessionToken) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                        AnimatedVisibility(
+                            visible = settings.requireSessionToken,
+                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(160)) + fadeOut(tween(140)),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MidnightElevatedSurface,
+                                border = BorderStroke(1.dp, BorderSlate),
                             ) {
-                                OutlinedTextField(
-                                    value = customTokenInput,
-                                    onValueChange = { value ->
-                                        val clean = value.filter { !it.isWhitespace() }.take(64)
-                                        customTokenInput = clean
-                                    },
+                                Row(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("settings_custom_token_input"),
-                                    label = { Text("Custom token (optional)") },
-                                    placeholder = { Text("Blank = random token") },
-                                    singleLine = true,
-                                    trailingIcon = {
-                                        if (customTokenInput.isNotEmpty()) {
-                                            IconButton(
-                                                onClick = {
-                                                    customTokenInput = ""
-                                                    onUpdateCustomSessionToken("")
-                                                },
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Use random token",
-                                                    tint = SecondaryText,
-                                                )
-                                            }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = ElectricBlue,
-                                        unfocusedBorderColor = BorderSlate,
-                                        focusedTextColor = PrimaryText,
-                                        unfocusedTextColor = PrimaryText,
-                                    ),
-                                )
-                                Button(
-                                    onClick = { onUpdateCustomSessionToken(customTokenInput) },
-                                    enabled = customTokenInput.trim() != settings.customSessionToken,
-                                    modifier = Modifier
-                                        .height(52.dp)
-                                        .testTag("settings_save_custom_token_button"),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = ElectricBlue,
-                                        contentColor = MidnightBackground,
-                                    ),
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Apply")
+                                    OutlinedTextField(
+                                        value = customTokenInput,
+                                        onValueChange = { value ->
+                                            val clean = value.filter { !it.isWhitespace() }.take(64)
+                                            customTokenInput = clean
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_custom_token_input"),
+                                        label = { Text("Custom token (optional)") },
+                                        placeholder = { Text("Blank = random token") },
+                                        singleLine = true,
+                                        trailingIcon = {
+                                            if (customTokenInput.isNotEmpty()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        customTokenInput = ""
+                                                        onUpdateCustomSessionToken("")
+                                                    },
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Use random token",
+                                                        tint = SecondaryText,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = ElectricBlue,
+                                            unfocusedBorderColor = BorderSlate,
+                                            focusedContainerColor = MidnightBackground,
+                                            unfocusedContainerColor = MidnightBackground,
+                                            focusedTextColor = PrimaryText,
+                                            unfocusedTextColor = PrimaryText,
+                                        ),
+                                    )
+                                    Button(
+                                        onClick = { onUpdateCustomSessionToken(customTokenInput) },
+                                        enabled = customTokenInput.trim() != settings.customSessionToken,
+                                        modifier = Modifier
+                                            .height(52.dp)
+                                            .testTag("settings_save_custom_token_button"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ElectricBlue,
+                                            contentColor = MidnightBackground,
+                                        ),
+                                    ) {
+                                        Text("Apply")
+                                    }
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.6f))
+
                         ToggleRow(
+                            icon = Icons.Rounded.VerifiedUser,
                             label = "Upload approval",
+                            subtitle = "Prompt before accepting files sent by guests",
                             checked = settings.requireUploadApproval,
                             tag = "toggle_upload_approval",
                             onCheckedChange = onUpdateRequireUploadApproval,
                         )
+
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.6f))
+
                         ToggleRow(
+                            icon = Icons.Rounded.BrightnessHigh,
                             label = "Keep screen awake",
+                            subtitle = "Prevent sleep while hosting active sessions",
                             checked = settings.keepScreenAwake,
                             tag = "toggle_keep_screen_awake",
                             onCheckedChange = onUpdateKeepScreenAwake,
@@ -412,24 +598,66 @@ fun SettingsScreen(
                 }
 
                 item {
-                    SettingsCard(title = "Storage") {
-                        OutlinedButton(
-                            onClick = onClearTemporaryFiles,
+                    SettingsCard(
+                        icon = Icons.Rounded.Storage,
+                        title = "Storage",
+                        subtitle = "Manage cached previews and temporary staging files",
+                    ) {
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(role = Role.Button, onClick = onClearTemporaryFiles)
                                 .testTag("clear_temp_files_button"),
                             shape = RoundedCornerShape(16.dp),
+                            color = MidnightElevatedSurface,
                             border = BorderStroke(1.dp, BorderSlate),
                         ) {
-                            Icon(
-                                Icons.Rounded.CleaningServices,
-                                contentDescription = null,
-                                tint = ElectricBlue,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("Clear temporary files", color = PrimaryText)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(36.dp),
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = ElectricBlue.copy(alpha = 0.14f),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CleaningServices,
+                                                contentDescription = null,
+                                                tint = ElectricBlue,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "Clear temporary files",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = PrimaryText,
+                                        )
+                                        Text(
+                                            text = "Free staging space safely without deleting saved items",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SecondaryText,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = SecondaryText,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -438,10 +666,10 @@ fun SettingsScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(22.dp))
                             .clickable(role = Role.Button, onClick = onOpenAbout)
                             .testTag("settings_about_card"),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         color = MidnightSurface,
                         border = BorderStroke(1.dp, BorderSlate),
                     ) {
@@ -449,29 +677,24 @@ fun SettingsScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                text = "About",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = PrimaryText,
-                                modifier = Modifier.semantics { heading() },
+                            CardHeaderRow(
+                                icon = Icons.Rounded.Info,
+                                title = "About",
+                                accent = ElectricBlue,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MidnightElevatedSurface,
+                                border = BorderStroke(1.dp, BorderSlate),
                             ) {
                                 Row(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Info,
-                                        contentDescription = null,
-                                        tint = ElectricBlue,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "LocalShare",
                                             style = MaterialTheme.typography.titleSmall,
@@ -485,29 +708,29 @@ fun SettingsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = MidnightElevatedSurface,
-                                        border = BorderStroke(1.dp, BorderSlate),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(
-                                            text = "v${BuildConfig.VERSION_NAME}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ElectricBlue,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = ElectricBlue.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
+                                        ) {
+                                            Text(
+                                                text = "v${BuildConfig.VERSION_NAME}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricBlue,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = "Open About",
+                                            tint = SecondaryText,
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = "Open About",
-                                        tint = SecondaryText,
-                                        modifier = Modifier.size(20.dp),
-                                    )
                                 }
                             }
                         }
@@ -515,91 +738,90 @@ fun SettingsScreen(
                 }
 
                 item {
-                    SettingsCard(title = "Contact & Feedback") {
-                        Text(
-                            text = "Suggestions, feedback, or support",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SecondaryText,
-                        )
+                    SettingsCard(
+                        icon = Icons.Rounded.SupportAgent,
+                        title = "Contact & Feedback",
+                        subtitle = "Suggestions, bug reports, or direct developer support",
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            OutlinedButton(
+                            ContactPillButton(
+                                label = "WhatsApp",
+                                icon = Icons.AutoMirrored.Rounded.Chat,
+                                accent = SuccessGreen,
+                                tag = "contact_whatsapp_button",
                                 onClick = { openExternalUrl(context, DeveloperContact.WHATSAPP_URL) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("contact_whatsapp_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f)),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Chat,
-                                    contentDescription = null,
-                                    tint = SuccessGreen,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "WhatsApp",
-                                    color = PrimaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                            )
+                            ContactPillButton(
+                                label = "Email",
+                                icon = Icons.Rounded.Email,
+                                accent = ElectricBlue,
+                                tag = "contact_email_button",
                                 onClick = { openContactEmail(context) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("contact_email_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Email,
-                                    contentDescription = null,
-                                    tint = ElectricBlue,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "Email",
-                                    color = PrimaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                            )
+                            ContactPillButton(
+                                label = "Web",
+                                icon = Icons.Rounded.Language,
+                                accent = ElectricBlue,
+                                tag = "contact_web_button",
                                 onClick = { openExternalUrl(context, DeveloperContact.CONTACT_URL) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("contact_web_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, BorderSlate),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Language,
-                                    contentDescription = null,
-                                    tint = ElectricBlue,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "Web",
-                                    color = PrimaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
+
+                item { Spacer(modifier = Modifier.height(8.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardHeaderRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    accent: Color = ElectricBlue,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            modifier = Modifier.size(36.dp),
+            shape = RoundedCornerShape(11.dp),
+            color = accent.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = PrimaryText,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -607,26 +829,148 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsCard(
+    icon: ImageVector,
     title: String,
+    subtitle: String? = null,
+    highlightAccent: Color? = null,
     content: @Composable () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MidnightSurface,
-        border = BorderStroke(1.dp, BorderSlate),
+        border = BorderStroke(
+            width = 1.dp,
+            color = highlightAccent?.copy(alpha = 0.32f) ?: BorderSlate,
+        ),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .drawBehind {
+                    if (highlightAccent != null) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(highlightAccent.copy(alpha = 0.10f), Color.Transparent),
+                                center = Offset(size.width * 0.15f, 0f),
+                                radius = size.width * 0.7f,
+                            ),
+                        )
+                    }
+                }
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = PrimaryText,
-                modifier = Modifier.semantics { heading() },
+            CardHeaderRow(
+                icon = icon,
+                title = title,
+                subtitle = subtitle,
+                accent = highlightAccent ?: ElectricBlue,
             )
             content()
+        }
+    }
+}
+
+@Composable
+private fun InterfaceModeTile(
+    selected: Boolean,
+    title: String,
+    caption: String,
+    icon: ImageVector,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "mode_tile_scale",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.14f) else MidnightBackground,
+        animationSpec = tween(200),
+        label = "mode_tile_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) accent else BorderSlate,
+        animationSpec = tween(200),
+        label = "mode_tile_border",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 1.5.dp else 1.dp,
+        animationSpec = tween(180),
+        label = "mode_tile_bw",
+    )
+
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .testTag(tag),
+        shape = RoundedCornerShape(18.dp),
+        color = bgColor,
+        border = BorderStroke(borderWidth, borderColor),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    modifier = Modifier.size(36.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (selected) accent.copy(alpha = 0.22f) else MidnightElevatedSurface,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (selected) accent else SecondaryText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Selected",
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (selected) PrimaryText else SecondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = caption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SecondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -653,7 +997,7 @@ private fun SelectChip(
             }
         },
         label = { Text(label) },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = FilterChipDefaults.filterChipColors(
             containerColor = MidnightBackground,
             labelColor = SecondaryText,
@@ -673,21 +1017,48 @@ private fun SelectChip(
 
 @Composable
 private fun ToggleRow(
+    icon: ImageVector,
     label: String,
+    subtitle: String,
     checked: Boolean,
     tag: String,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = PrimaryText,
-        )
+        Surface(
+            modifier = Modifier.size(34.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = if (checked) ElectricBlue.copy(alpha = 0.14f) else MidnightBackground,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (checked) ElectricBlue else SecondaryText,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = PrimaryText,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = SecondaryText,
+            )
+        }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
@@ -700,5 +1071,47 @@ private fun ToggleRow(
                 uncheckedBorderColor = BorderSlate,
             ),
         )
+    }
+}
+
+@Composable
+private fun ContactPillButton(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(tag),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.36f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = PrimaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

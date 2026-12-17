@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MarkChatUnread
@@ -78,6 +79,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -93,6 +97,9 @@ import com.example.chat.model.ConversationType
 import com.example.domain.model.ClientSessionInfo
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ServerState
+import com.example.hotspot.HotspotGuestState
+import com.example.hotspot.HotspotHostState
+import com.example.p2p.P2pGuestConnectionStatus
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -120,6 +127,14 @@ fun ChatListScreen(
     networkSnapshot: NetworkSnapshot,
     sessions: List<ClientSessionInfo>,
     hasActiveQr: Boolean,
+    isHotspotMode: Boolean = false,
+    isHotspotGuest: Boolean = false,
+    hotspotHostState: HotspotHostState? = null,
+    hotspotGuestState: HotspotGuestState? = null,
+    onSwitchToHotspotFiles: () -> Unit = {},
+    onStartHotspotSharing: () -> Unit = {},
+    onStopHotspotSharing: () -> Unit = {},
+    onJoinGroupByCode: (String) -> Unit = {},
     onSelectConversation: (String) -> Unit,
     onStartServer: () -> Unit,
     onStopServer: () -> Unit,
@@ -144,6 +159,7 @@ fun ChatListScreen(
     var renamingConv by remember { mutableStateOf<ChatConversation?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deletingConv by remember { mutableStateOf<ChatConversation?>(null) }
+    var showJoinGroupDialog by remember { mutableStateOf(false) }
 
     val unreadChatsCount = remember(conversations) {
         conversations.count { !it.isArchived && (it.unreadCount > 0 || it.markedUnread) }
@@ -202,8 +218,20 @@ fun ChatListScreen(
                                 style = MaterialTheme.typography.titleLarge,
                                 color = PrimaryText,
                             )
+                            val subtitle = when {
+                                isHotspotMode && isHotspotGuest -> {
+                                    val connected = hotspotGuestState?.connectionInfo?.status == P2pGuestConnectionStatus.CONNECTED
+                                    if (connected) "Hotspot Guest • Connected" else "Hotspot Guest • Offline"
+                                }
+                                isHotspotMode -> {
+                                    if (hotspotHostState?.isSharingActive == true) "Hotspot Host • Live"
+                                    else "Hotspot Host • Offline"
+                                }
+                                serverState.isActiveOrPrepared -> "LocalShare Wi-Fi Chat"
+                                else -> "Server Off"
+                            }
                             Text(
-                                text = if (serverState.isActiveOrPrepared) "LocalShare Wi-Fi Chat" else "Server Off",
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SecondaryText,
                             )
@@ -211,60 +239,93 @@ fun ChatListScreen(
                     }
                 },
                 actions = {
-                    val hasDevices = sessions.isNotEmpty()
-                    Surface(
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(role = Role.Button, onClick = onOpenDevices)
-                            .testTag("chat_connected_devices_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (hasDevices) SuccessGreen.copy(alpha = 0.14f) else MidnightSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (hasDevices) SuccessGreen.copy(alpha = 0.45f) else BorderSlate,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    if (isHotspotMode) {
+                        Surface(
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = onSwitchToHotspotFiles)
+                                .testTag("chat_switch_to_files_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.42f)),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Devices,
-                                contentDescription = "Connected devices (${sessions.size})",
-                                tint = if (hasDevices) SuccessGreen else SecondaryText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            AnimatedContent(
-                                targetState = sessions.size,
-                                transitionSpec = {
-                                    (slideInVertically { -it / 2 } + fadeIn(tween(180))) togetherWith
-                                        (slideOutVertically { it / 2 } + fadeOut(tween(150)))
-                                },
-                                label = "chat_device_count_anim",
-                            ) { count ->
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = "Switch to Files",
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Text(
-                                    text = "$count",
+                                    text = "Files",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (count > 0) SuccessGreen else PrimaryText,
+                                    color = PrimaryText,
                                 )
                             }
                         }
-                    }
-
-                    if (serverState.isActiveOrPrepared) {
-                        IconButton(
-                            onClick = onRestartServer,
+                    } else {
+                        val hasDevices = sessions.isNotEmpty()
+                        Surface(
                             modifier = Modifier
+                                .padding(end = 4.dp)
                                 .minimumInteractiveComponentSize()
-                                .testTag("chat_restart_server_button"),
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = onOpenDevices)
+                                .testTag("chat_connected_devices_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (hasDevices) SuccessGreen.copy(alpha = 0.14f) else MidnightSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasDevices) SuccessGreen.copy(alpha = 0.45f) else BorderSlate,
+                            ),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = stringResource(R.string.cd_restart_server),
-                                tint = SecondaryText,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Devices,
+                                    contentDescription = "Connected devices (${sessions.size})",
+                                    tint = if (hasDevices) SuccessGreen else SecondaryText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                AnimatedContent(
+                                    targetState = sessions.size,
+                                    transitionSpec = {
+                                        (slideInVertically { -it / 2 } + fadeIn(tween(180))) togetherWith
+                                            (slideOutVertically { it / 2 } + fadeOut(tween(150)))
+                                    },
+                                    label = "chat_device_count_anim",
+                                ) { count ->
+                                    Text(
+                                        text = "$count",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (count > 0) SuccessGreen else PrimaryText,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (serverState.isActiveOrPrepared) {
+                            IconButton(
+                                onClick = onRestartServer,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_restart_server_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.cd_restart_server),
+                                    tint = SecondaryText,
+                                )
+                            }
                         }
                     }
 
@@ -282,21 +343,23 @@ fun ChatListScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                 ),
             )
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = onOpenCreateGroup,
+                onClick = {
+                    if (isHotspotGuest) showJoinGroupDialog = true else onOpenCreateGroup()
+                },
                 shape = CircleShape,
                 containerColor = ElectricBlue,
                 contentColor = MidnightBackground,
-                modifier = Modifier.testTag("chat_fab_new_group"),
+                modifier = Modifier.testTag(if (isHotspotGuest) "chat_fab_join_group" else "chat_fab_new_group"),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.GroupAdd,
-                    contentDescription = "New Group",
+                    contentDescription = if (isHotspotGuest) "Join Group" else "New Group",
                 )
             }
         },
@@ -304,25 +367,53 @@ fun ChatListScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricBlue.copy(alpha = 0.09f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                ChatServerStatusBanner(
-                    serverState = serverState,
-                    networkSnapshot = networkSnapshot,
-                    hasActiveQr = hasActiveQr,
-                    onStartServer = onStartServer,
-                    onStopServer = onStopServer,
-                    onOpenQr = onOpenQr,
-                    onCopyUrl = {
-                        serverState.accessUrl?.let { url ->
-                            clipboardManager.setText(AnnotatedString(url))
-                            onUrlCopied()
-                        }
-                    },
-                )
+                if (isHotspotMode) {
+                    HotspotChatStatusBanner(
+                        isHotspotGuest = isHotspotGuest,
+                        hostState = hotspotHostState,
+                        guestState = hotspotGuestState,
+                        hasActiveQr = hasActiveQr,
+                        onStartHostSharing = onStartHotspotSharing,
+                        onStopHostSharing = onStopHotspotSharing,
+                        onOpenQr = onOpenQr,
+                        onCopyPairingUri = {
+                            hotspotHostState?.qrPayloadUri?.let { uri ->
+                                clipboardManager.setText(AnnotatedString(uri))
+                                onUrlCopied()
+                            }
+                        },
+                        onSwitchToFiles = onSwitchToHotspotFiles,
+                    )
+                } else {
+                    ChatServerStatusBanner(
+                        serverState = serverState,
+                        networkSnapshot = networkSnapshot,
+                        hasActiveQr = hasActiveQr,
+                        onStartServer = onStartServer,
+                        onStopServer = onStopServer,
+                        onOpenQr = onOpenQr,
+                        onCopyUrl = {
+                            serverState.accessUrl?.let { url ->
+                                clipboardManager.setText(AnnotatedString(url))
+                                onUrlCopied()
+                            }
+                        },
+                    )
+                }
             }
 
             item {
@@ -330,67 +421,137 @@ fun ChatListScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(role = Role.Button, onClick = onOpenCreateGroup)
-                            .testTag("chat_new_group_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MidnightSurface,
-                        border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
+                    if (isHotspotGuest) {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = { showJoinGroupDialog = true })
+                                .testTag("chat_join_group_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GroupAdd,
-                                contentDescription = "New Group",
-                                tint = ElectricBlue,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text(
-                                text = "New Group",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = PrimaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GroupAdd,
+                                    contentDescription = "Join Group",
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = "Join Group",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PrimaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                    }
 
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(role = Role.Button, onClick = onOpenChatControls)
-                            .testTag("chat_controls_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MidnightSurface,
-                        border = BorderStroke(1.dp, BorderSlate),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = onSwitchToHotspotFiles)
+                                .testTag("chat_guest_files_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, BorderSlate),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Chat Controls",
-                                tint = ElectricBlue,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text(
-                                text = "Chat Controls",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = PrimaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = "Files & Connect",
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = "Files & Connect",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PrimaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = onOpenCreateGroup)
+                                .testTag("chat_new_group_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GroupAdd,
+                                    contentDescription = "New Group",
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = "New Group",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PrimaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(role = Role.Button, onClick = onOpenChatControls)
+                                .testTag("chat_controls_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, BorderSlate),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "Chat Controls",
+                                    tint = ElectricBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(
+                                    text = "Chat Controls",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PrimaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -556,10 +717,27 @@ fun ChatListScreen(
                                 color = PrimaryText,
                             )
                             Text(
-                                text = if (serverState.isActiveOrPrepared) {
-                                    "Share the Wi-Fi access link or QR code above. Browser Guests appear here as soon as they connect."
-                                } else {
-                                    "Start the Wi-Fi server above so nearby Guests on the same Wi-Fi network can open LocalShare in their browser."
+                                text = when {
+                                    isHotspotMode && isHotspotGuest -> {
+                                        if (hotspotGuestState?.connectionInfo?.status == P2pGuestConnectionStatus.CONNECTED) {
+                                            "Connected to Host! Your direct chat appears automatically, or tap Join Group to enter an invite code."
+                                        } else {
+                                            "Tap Connect above to pair with a Host hotspot and start chatting over local P2P."
+                                        }
+                                    }
+                                    isHotspotMode -> {
+                                        if (hotspotHostState?.isSharingActive == true) {
+                                            "Share the Hotspot QR code above. Paired Android Guests appear here as soon as they connect."
+                                        } else {
+                                            "Start Hotspot sharing above so paired LocalShare Guests can message and share files directly."
+                                        }
+                                    }
+                                    serverState.isActiveOrPrepared -> {
+                                        "Share the Wi-Fi access link or QR code above. Browser Guests appear here as soon as they connect."
+                                    }
+                                    else -> {
+                                        "Start the Wi-Fi server above so nearby Guests on the same Wi-Fi network can open LocalShare in their browser."
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SecondaryText,
@@ -668,6 +846,16 @@ fun ChatListScreen(
                 TextButton(onClick = { deletingConv = null }) {
                     Text("Cancel", color = SecondaryText)
                 }
+            },
+        )
+    }
+
+    if (showJoinGroupDialog) {
+        JoinGroupCodeDialog(
+            onDismiss = { showJoinGroupDialog = false },
+            onJoinGroup = { code ->
+                showJoinGroupDialog = false
+                onJoinGroupByCode(code)
             },
         )
     }

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -134,6 +135,8 @@ private val UrlExtractRegex = Regex("""https?://[^\s<>"'`]+""")
 fun TelegramAttachBottomSheet(
     hasDraftText: Boolean,
     autoDeleteSeconds: Int,
+    isHotspotMode: Boolean = false,
+    isHotspotGuest: Boolean = false,
     onDismiss: () -> Unit,
     onPickMedia: () -> Unit,
     onPickFiles: () -> Unit,
@@ -145,6 +148,7 @@ fun TelegramAttachBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val autoDeleteLabel = ChatStickers.autoDeletePresets
         .firstOrNull { it.first == autoDeleteSeconds }?.second ?: "${autoDeleteSeconds}s"
+    val badgeAccent = if (isHotspotMode) SuccessGreen else ElectricBlue
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -174,23 +178,36 @@ fun TelegramAttachBottomSheet(
                         color = PrimaryText,
                     )
                     Text(
-                        text = "Direct Wi-Fi transfer • Original quality",
+                        text = if (isHotspotMode) {
+                            "Direct Hotspot P2P transfer • Original quality"
+                        } else {
+                            "Direct Wi-Fi transfer • Original quality"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = SecondaryText,
                     )
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = ElectricBlue.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
+                    color = badgeAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.35f)),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Rounded.Wifi, contentDescription = null, tint = ElectricBlue, modifier = Modifier.size(13.dp))
-                        Text("LAN", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = ElectricBlue)
+                        Icon(
+                            imageVector = if (isHotspotMode) Icons.Rounded.WifiTethering else Icons.Rounded.Wifi,
+                            contentDescription = null,
+                            tint = badgeAccent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = if (isHotspotMode) "P2P" else "LAN",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = badgeAccent,
+                        )
                     }
                 }
             }
@@ -252,37 +269,39 @@ fun TelegramAttachBottomSheet(
                 border = BorderStroke(1.dp, BorderSlate),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = hasDraftText, role = Role.Button) {
-                                onDismiss()
-                                onOpenScheduleOptions()
+                    if (!isHotspotGuest) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = hasDraftText, role = Role.Button) {
+                                    onDismiss()
+                                    onOpenScheduleOptions()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = if (hasDraftText) ElectricBlue else SecondaryText.copy(alpha = 0.55f),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Schedule or send silently",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = if (hasDraftText) PrimaryText else SecondaryText,
+                                )
+                                Text(
+                                    text = if (hasDraftText) "Send your typed message quietly or at a set time" else "Type a message first to schedule delivery",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SecondaryText,
+                                )
                             }
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = if (hasDraftText) ElectricBlue else SecondaryText.copy(alpha = 0.55f),
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Schedule or send silently",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = if (hasDraftText) PrimaryText else SecondaryText,
-                            )
-                            Text(
-                                text = if (hasDraftText) "Send your typed message quietly or at a set time" else "Type a message first to schedule delivery",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SecondaryText,
-                            )
                         }
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.65f))
                     }
-                    HorizontalDivider(color = BorderSlate.copy(alpha = 0.65f))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -376,6 +395,9 @@ fun TelegramConversationProfileSheet(
     participants: List<ChatParticipant>,
     knownGuests: List<ChatParticipant>,
     availableTopics: List<String>,
+    viewerPeerId: String = ChatIds.HOST_PEER_ID,
+    isHotspotMode: Boolean = false,
+    isHotspotGuest: Boolean = false,
     onDismiss: () -> Unit,
     onOpenSearch: () -> Unit,
     onToggleMute: () -> Unit,
@@ -402,6 +424,7 @@ fun TelegramConversationProfileSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     val isGroup = conversation.type == ConversationType.GROUP
+    val canManageMembers = !isHotspotGuest
 
     val activeMembers = remember(participants) { participants.filter { !it.isBlocked } }
     val existingIds = remember(activeMembers) { activeMembers.map { it.peerId }.toSet() }
@@ -501,18 +524,22 @@ fun TelegramConversationProfileSheet(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = PrimaryText,
                     )
-                    IconButton(
-                        onClick = {
-                            if (isGroup) {
-                                editingGroup = !editingGroup
-                            } else {
-                                renameInput = conversation.customNickname ?: conversation.title
-                                showRenameDialog = true
-                            }
-                        },
-                        modifier = Modifier.testTag("profile_edit_button"),
-                    ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = ElectricBlue)
+                    if (!isGroup || canManageMembers) {
+                        IconButton(
+                            onClick = {
+                                if (isGroup) {
+                                    editingGroup = !editingGroup
+                                } else {
+                                    renameInput = conversation.customNickname ?: conversation.title
+                                    showRenameDialog = true
+                                }
+                            },
+                            modifier = Modifier.testTag("profile_edit_button"),
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = ElectricBlue)
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.size(48.dp))
                     }
                 }
             }
@@ -564,6 +591,7 @@ fun TelegramConversationProfileSheet(
                         }
                         conversation.isOnline -> "online"
                         conversation.lastActiveAtMs > 0L -> "last seen ${formatConversationListTime(conversation.lastActiveAtMs)}"
+                        isHotspotMode -> "Hotspot P2P peer"
                         else -> "local Wi-Fi guest"
                     }
                     Text(
@@ -614,7 +642,7 @@ fun TelegramConversationProfileSheet(
             }
 
             // Group inline editor
-            if (isGroup) {
+            if (isGroup && canManageMembers) {
                 item {
                     AnimatedVisibility(
                         visible = editingGroup,
@@ -747,7 +775,11 @@ fun TelegramConversationProfileSheet(
                                             color = ElectricBlue,
                                         )
                                         Text(
-                                            text = "Invite Code (share so Wi-Fi guests can join)",
+                                            text = if (isHotspotMode) {
+                                                "Invite Code (share so Hotspot peers can join)"
+                                            } else {
+                                                "Invite Code (share so Wi-Fi guests can join)"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = SecondaryText,
                                         )
@@ -760,8 +792,10 @@ fun TelegramConversationProfileSheet(
                                     ) {
                                         Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy invite code", tint = ElectricBlue)
                                     }
-                                    IconButton(onClick = onRegenerateInviteCode) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate invite code", tint = SecondaryText)
+                                    if (canManageMembers) {
+                                        IconButton(onClick = onRegenerateInviteCode) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate invite code", tint = SecondaryText)
+                                        }
                                     }
                                 }
                             }
@@ -804,10 +838,15 @@ fun TelegramConversationProfileSheet(
                                 }
                             }
                         } else {
-                            val ipDisplay = conversation.peerIp?.takeIf { it.isNotBlank() } ?: "Local Browser Guest"
+                            val ipDisplay = conversation.peerIp?.takeIf { it.isNotBlank() }
+                                ?: if (isHotspotMode) "Hotspot Peer" else "Local Browser Guest"
                             ProfileInfoRow(
                                 primary = ipDisplay,
-                                secondary = "Local Wi-Fi IP Address (tap to copy)",
+                                secondary = if (isHotspotMode) {
+                                    "Hotspot P2P IP Address (tap to copy)"
+                                } else {
+                                    "Local Wi-Fi IP Address (tap to copy)"
+                                },
                                 onClick = {
                                     clipboard.setText(AnnotatedString(ipDisplay))
                                     onInfoCopied("IP address copied")
@@ -946,7 +985,7 @@ fun TelegramConversationProfileSheet(
 
             when (selectedTab) {
                 ProfileMediaTab.MEMBERS -> {
-                    if (addableGuests.isNotEmpty()) {
+                    if (canManageMembers && addableGuests.isNotEmpty()) {
                         item {
                             OutlinedButton(
                                 onClick = { showAddMembers = !showAddMembers },
@@ -963,7 +1002,7 @@ fun TelegramConversationProfileSheet(
                             }
                         }
                     }
-                    if (showAddMembers && addableGuests.isNotEmpty()) {
+                    if (canManageMembers && showAddMembers && addableGuests.isNotEmpty()) {
                         items(addableGuests, key = { "add_${it.peerId}" }) { guest ->
                             Surface(
                                 modifier = Modifier
@@ -991,6 +1030,8 @@ fun TelegramConversationProfileSheet(
                     items(activeMembers, key = { "member_${it.id}" }) { member ->
                         ProfileGroupMemberRow(
                             member = member,
+                            canManageMembers = canManageMembers,
+                            viewerPeerId = viewerPeerId,
                             onPromoteToggle = {
                                 val nextRole = if (member.role == ParticipantRole.ADMIN) {
                                     ParticipantRole.MEMBER
@@ -1417,6 +1458,8 @@ private fun ProfileEmptyTabPlaceholder(text: String) {
 @Composable
 private fun ProfileGroupMemberRow(
     member: ChatParticipant,
+    canManageMembers: Boolean,
+    viewerPeerId: String,
     onPromoteToggle: () -> Unit,
     onMuteToggle: () -> Unit,
     onRemove: () -> Unit,
@@ -1444,7 +1487,7 @@ private fun ProfileGroupMemberRow(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = member.displayName,
+                    text = if (member.peerId == viewerPeerId) "${member.displayName} (You)" else member.displayName,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = PrimaryText,
                     maxLines = 1,
@@ -1462,7 +1505,7 @@ private fun ProfileGroupMemberRow(
                     }
                 }
             }
-            if (!isHost) {
+            if (canManageMembers && !isHost && member.peerId != viewerPeerId) {
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "Member actions", tint = SecondaryText)

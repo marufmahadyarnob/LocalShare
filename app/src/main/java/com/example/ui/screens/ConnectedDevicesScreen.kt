@@ -1,6 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -47,6 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -87,10 +100,16 @@ fun ConnectedDevicesScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Connected Devices (${sessions.size})",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
+                    AnimatedContent(
+                        targetState = sessions.size,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                        label = "devices_title_count",
+                    ) { count ->
+                        Text(
+                            text = "Connected Devices ($count)",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(
@@ -104,7 +123,7 @@ fun ConnectedDevicesScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                     titleContentColor = PrimaryText,
                     navigationIconContentColor = PrimaryText,
                 ),
@@ -114,6 +133,15 @@ fun ConnectedDevicesScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(SuccessGreen.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -138,12 +166,14 @@ fun ConnectedDevicesScreen(
                         EmptyStateCard(
                             icon = Icons.Rounded.Devices,
                             title = "No connected devices",
+                            subtitle = "Devices connected on the same Wi-Fi via browser will appear here.",
                         )
                     }
                 } else {
                     items(sessions, key = { "${it.clientIp}_${it.sessionIdMasked}" }) { session ->
                         ConnectedDeviceDetailCard(
                             session = session,
+                            modifier = Modifier.animateItem(),
                             onRename = {
                                 renamingTarget = session.clientIp to session.displayName
                                 renameInput = if (session.isCustomNamed) session.displayName else ""
@@ -169,6 +199,7 @@ fun ConnectedDevicesScreen(
                         BlockedIpCard(
                             ip = ip,
                             customName = deviceNames[ip],
+                            modifier = Modifier.animateItem(),
                             onUnblock = { onUnblockIp(ip) },
                         )
                     }
@@ -240,6 +271,7 @@ private fun ConnectedDeviceDetailCard(
     onRename: () -> Unit,
     onDisconnect: () -> Unit,
     onBlock: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val deviceIcon = when {
         session.deviceHint.contains("Android", ignoreCase = true) ||
@@ -248,12 +280,12 @@ private fun ConnectedDeviceDetailCard(
     }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("device_detail_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MidnightSurface,
-        border = BorderStroke(1.dp, BorderSlate),
+        border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.28f)),
     ) {
         Row(
             modifier = Modifier
@@ -262,19 +294,30 @@ private fun ConnectedDeviceDetailCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Surface(
-                modifier = Modifier.size(42.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = SuccessGreen.copy(alpha = 0.14f),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = deviceIcon,
-                        contentDescription = null,
-                        tint = SuccessGreen,
-                        modifier = Modifier.size(22.dp),
-                    )
+            Box(modifier = Modifier.size(44.dp)) {
+                Surface(
+                    modifier = Modifier.size(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = SuccessGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.30f)),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = deviceIcon,
+                            contentDescription = null,
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(SuccessGreen)
+                        .border(1.5.dp, MidnightSurface, CircleShape),
+                )
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -346,28 +389,37 @@ private fun BlockedIpCard(
     ip: String,
     customName: String?,
     onUnblock: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("blocked_device_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MidnightElevatedSurface,
         border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.35f)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Block,
-                contentDescription = null,
-                tint = ErrorRed,
-                modifier = Modifier.size(20.dp),
-            )
+            Surface(
+                modifier = Modifier.size(38.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = ErrorRed.copy(alpha = 0.14f),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Block,
+                        contentDescription = null,
+                        tint = ErrorRed,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = customName ?: ip,

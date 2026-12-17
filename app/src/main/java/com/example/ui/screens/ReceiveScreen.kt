@@ -71,8 +71,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -352,7 +357,7 @@ fun ReceiveScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                     titleContentColor = PrimaryText,
                     navigationIconContentColor = PrimaryText,
                 ),
@@ -362,13 +367,22 @@ fun ReceiveScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(SuccessGreen.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             TabRow(
                 selectedTabIndex = activeSection.ordinal,
                 modifier = Modifier.widthIn(max = 760.dp),
-                containerColor = MidnightBackground,
+                containerColor = Color.Transparent,
                 contentColor = ElectricBlue,
                 indicator = { tabPositions ->
                     TabRowDefaults.SecondaryIndicator(
@@ -806,7 +820,7 @@ private fun ReceiveTextCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("receive_text_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MidnightSurface,
         border = BorderStroke(
             width = 1.dp,
@@ -815,8 +829,45 @@ private fun ReceiveTextCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (item.isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = ElectricBlue,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    val badgeColor = if (item.sender == TextSender.HOST) ElectricBlue else SuccessGreen
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeColor.copy(alpha = 0.13f),
+                    ) {
+                        Text(
+                            text = item.senderLabel + if (item.isArchived) " • Archived" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "${item.content.length} chars",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SecondaryText,
+                )
+            }
+
             SelectionContainer {
                 Text(
                     text = item.content,
@@ -838,30 +889,13 @@ private fun ReceiveTextCard(
                 }
             }
 
+            HorizontalDivider(color = BorderSlate.copy(alpha = 0.45f))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (item.isPinned) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pinned",
-                            tint = ElectricBlue,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    val badgeColor = if (item.sender == TextSender.HOST) ElectricBlue else SuccessGreen
-                    Text(
-                        text = item.senderLabel + if (item.isArchived) " • Archived" else "",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = badgeColor,
-                    )
-                }
                 Row {
                     if (!item.isArchived) {
                         IconButton(

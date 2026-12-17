@@ -40,19 +40,35 @@ class ChatRepository(
         const val MAX_MESSAGE_LENGTH = 10_000
     }
 
-    fun observeConversations(): Flow<List<ChatConversation>> {
+    fun observeConversations(): Flow<List<ChatConversation>> =
+        observeConversationsForViewer(viewerPeerId = ChatIds.HOST_PEER_ID)
+
+    fun observeConversationsForViewer(
+        viewerPeerId: String,
+        excludedLocalGuestPeerId: String? = null,
+    ): Flow<List<ChatConversation>> {
+        val cleanViewer = ChatIds.sanitizePeerId(viewerPeerId).ifEmpty { ChatIds.HOST_PEER_ID }
+        val cleanExcludedGuest = excludedLocalGuestPeerId?.let { ChatIds.sanitizePeerId(it) }?.takeIf { it.isNotEmpty() }
+        val convFlow = if (cleanViewer == ChatIds.HOST_PEER_ID) {
+            dao.observeConversations()
+        } else {
+            dao.observeConversationsForPeer(cleanViewer)
+        }
         return combine(
-            dao.observeConversations(),
+            convFlow,
             dao.observeAllParticipants(),
         ) { conversations, participants ->
-            val guestParticipantsByConv = participants
-                .filter { it.peerId != ChatIds.HOST_PEER_ID }
-                .groupBy { it.conversationId }
-
-            conversations.map { entity ->
-                val peers = guestParticipantsByConv[entity.id].orEmpty()
-                val online = peers.any { it.isOnline }
-                val lastActive = peers.maxOfOrNull { it.lastActiveAtMs } ?: entity.updatedAtMs
+            val participantsByConv = participants.groupBy { it.conversationId }
+            conversations.mapNotNull { entity ->
+                val allPeers = participantsByConv[entity.id].orEmpty()
+                if (cleanViewer == ChatIds.HOST_PEER_ID && cleanExcludedGuest != null) {
+                    val isLocalGuestConv = entity.peerId == cleanExcludedGuest ||
+                        (entity.type == ConversationType.GROUP.name && allPeers.any { it.peerId == cleanExcludedGuest })
+                    if (isLocalGuestConv) return@mapNotNull null
+                }
+                val otherPeers = allPeers.filter { it.peerId != cleanViewer && !it.isBlocked }
+                val online = otherPeers.any { it.isOnline }
+                val lastActive = otherPeers.maxOfOrNull { it.lastActiveAtMs } ?: entity.updatedAtMs
                 entity.toDomain(isOnline = online, lastActiveAtMs = lastActive)
             }
         }.flowOn(Dispatchers.IO)
@@ -157,25 +173,33 @@ class ChatRepository(
         }
     }
 
-    suspend fun getConversation(conversationId: String): ChatConversation? = withContext(Dispatchers.IO) {
+    suspend fun getConversation(
+        conversationId: String,
+        viewerPeerId: String = ChatIds.HOST_PEER_ID,
+    ): ChatConversation? = withContext(Dispatchers.IO) {
         val conv = dao.getConversationById(conversationId) ?: return@withContext null
-        val peers = dao.getParticipantsForConversation(conversationId).filter { it.peerId != ChatIds.HOST_PEER_ID }
+        val cleanViewer = ChatIds.sanitizePeerId(viewerPeerId).ifEmpty { ChatIds.HOST_PEER_ID }
+        val peers = dao.getParticipantsForConversation(conversationId)
+            .filter { it.peerId != cleanViewer && !it.isBlocked }
         conv.toDomain(
             isOnline = peers.any { it.isOnline },
             lastActiveAtMs = peers.maxOfOrNull { it.lastActiveAtMs } ?: conv.updatedAtMs,
         )
     }
 
-    suspend fun getConversationsForGuest(peerId: String): List<ChatConversation> = withContext(Dispatchers.IO) {
+    suspend fun getConversationsForGuest(
+        peerId: String,
+        hostIsOnline: Boolean = true,
+    ): List<ChatConversation> = withContext(Dispatchers.IO) {
         val cleanPeerId = ChatIds.sanitizePeerId(peerId)
         if (cleanPeerId.isEmpty()) return@withContext emptyList()
         val entities = dao.getConversationsForPeer(cleanPeerId)
         entities.map { conv ->
             val peers = dao.getParticipantsForConversation(conv.id)
             val online = if (conv.type == ConversationType.DIRECT.name) {
-                true
+                hostIsOnline
             } else {
-                peers.any { it.isOnline && it.peerId != cleanPeerId }
+                hostIsOnline || peers.any { it.isOnline && it.peerId != cleanPeerId && !it.isBlocked }
             }
             conv.toDomain(
                 isOnline = online,
@@ -1167,12 +1191,13 @@ class ChatRepository(
         readerId: String,
         upToCreatedAtMs: Long = Long.MAX_VALUE,
         readAtMs: Long = System.currentTimeMillis(),
+        clearLocalUnread: Boolean = (readerId == ChatIds.HOST_PEER_ID),
     ): List<String> = withContext(Dispatchers.IO) {
         val idsToMark = dao.getUnreadIncomingMessageIds(conversationId, readerId, upToCreatedAtMs)
         if (idsToMark.isNotEmpty()) {
             dao.markIncomingMessagesRead(conversationId, readerId, upToCreatedAtMs, readAtMs)
         }
-        if (readerId == ChatIds.HOST_PEER_ID) {
+        if (clearLocalUnread) {
             dao.clearConversationUnread(conversationId)
         }
         idsToMark
@@ -1262,6 +1287,607 @@ class ChatRepository(
             }
             else -> firstLine.ifBlank { attachmentName ?: "Message" }
         }.take(90)
+    }
+
+    // -------------------------------------------------------------------------
+    // Native Hotspot P2P Guest Sync, Optimistic Send & Reconciliation Helpers
+    // -------------------------------------------------------------------------
+
+    data class SyncedMessageUpsertResult(
+        val message: ChatMessage,
+        val isNewMessage: Boolean,
+    )
+
+    suspend fun getMessagesAfterForPeer(
+        conversationId: String,
+        afterCreatedAtMs: Long,
+        viewerPeerId: String,
+        limit: Int = 200,
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val entities = dao.getMessagesAfter(conversationId, afterCreatedAtMs, limit.coerceIn(1, 500))
+        hydrateMessages(conversationId, entities).filter { msg ->
+            !msg.isHiddenFor(viewerPeerId) &&
+                (msg.status != ChatMessageStatus.SCHEDULED || msg.senderId == viewerPeerId)
+        }
+    }
+
+    suspend fun getSyncWatermarkMap(peerId: String): Map<String, Long> = withContext(Dispatchers.IO) {
+        val cleanPeerId = ChatIds.sanitizePeerId(peerId)
+        if (cleanPeerId.isEmpty()) return@withContext emptyMap()
+        dao.getConversationsForPeer(cleanPeerId).associate { conv ->
+            conv.id to dao.getLastSyncedTimestamp(conv.id)
+        }
+    }
+
+    suspend fun setHostPresenceForPeer(
+        peerId: String,
+        isOnline: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        val cleanPeerId = ChatIds.sanitizePeerId(peerId)
+        if (cleanPeerId.isEmpty()) return@withContext
+        val convIds = dao.getConversationsForPeer(cleanPeerId).map { it.id }
+        if (convIds.isNotEmpty()) {
+            dao.updateHostPresenceInConversations(convIds, isOnline, nowMs)
+        }
+    }
+
+    suspend fun updateHostDisplayNameInGuestChats(
+        peerId: String,
+        hostName: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        val safeHost = hostName.trim().take(36).ifBlank { "Host" }
+        dao.updatePeerDisplayName(ChatIds.HOST_PEER_ID, safeHost, nowMs)
+        val cleanPeerId = ChatIds.sanitizePeerId(peerId)
+        if (cleanPeerId.isNotEmpty()) {
+            val dmId = ChatIds.directConversationId(cleanPeerId)
+            val existingDm = dao.getConversationById(dmId)
+            if (existingDm != null) {
+                dao.updateConversationPeerIdentity(dmId, safeHost, existingDm.peerIp, nowMs)
+            }
+        }
+    }
+
+    suspend fun getUnsentOutgoingMessagesForSender(senderId: String): List<ChatMessage> =
+        withContext(Dispatchers.IO) {
+            val entities = dao.getUnsentOutgoingMessages(senderId)
+            entities.groupBy { it.conversationId }.flatMap { (convId, list) ->
+                hydrateMessages(convId, list)
+            }.sortedBy { it.createdAtMs }
+        }
+
+    suspend fun createGuestOptimisticTextMessage(
+        conversationId: String,
+        clientMsgId: String,
+        senderId: String,
+        senderName: String,
+        rawBody: String,
+        messageType: ChatMessageType = ChatMessageType.TEXT,
+        replyToMessageId: String? = null,
+        forwardedFromName: String? = null,
+        topicName: String? = null,
+        isSilent: Boolean = false,
+        status: ChatMessageStatus = ChatMessageStatus.SENDING,
+        nowMs: Long = System.currentTimeMillis(),
+    ): ChatMessage? = withContext(Dispatchers.IO) {
+        val cleanBody = rawBody
+            .replace("\u0000", "")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        if (cleanBody.isBlank() || cleanBody.length > MAX_MESSAGE_LENGTH) return@withContext null
+        val conv = dao.getConversationById(conversationId) ?: return@withContext null
+        val safeClientMsgId = clientMsgId.trim().take(80).ifBlank { UUID.randomUUID().toString() }
+        val existing = dao.findMessageByClientId(conversationId, safeClientMsgId)
+        if (existing != null) {
+            return@withContext hydrateMessages(conversationId, listOf(existing)).first()
+        }
+        val replyTarget = replyToMessageId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { dao.getMessageById(it) }
+            ?.takeIf { it.conversationId == conversationId && !it.isDeleted }
+        val replyPreview = replyTarget?.let { target ->
+            buildMessagePreview(
+                messageType = ChatMessageType.entries.firstOrNull { t -> t.name == target.messageType }
+                    ?: ChatMessageType.TEXT,
+                body = target.body,
+                attachmentName = dao.getAttachmentsForMessage(target.id).firstOrNull()?.fileName,
+            ).take(120)
+        }
+        val expiresAt = if (conv.autoDeleteSeconds > 0) nowMs + conv.autoDeleteSeconds * 1000L else null
+        val cleanTopic = topicName?.replace("\u0000", "")?.trim()?.take(24)?.takeIf { it.isNotEmpty() }
+        val localId = "local_${UUID.randomUUID()}"
+        val entity = ChatMessageEntity(
+            id = localId,
+            clientMsgId = safeClientMsgId,
+            conversationId = conversationId,
+            senderId = senderId,
+            senderName = senderName.trim().take(48).ifBlank { "Guest" },
+            senderRole = SenderRole.GUEST.name,
+            messageType = messageType.name,
+            body = cleanBody,
+            status = status.name,
+            replyToMessageId = replyTarget?.id,
+            replyPreviewText = replyPreview,
+            replySenderName = replyTarget?.senderName,
+            forwardedFromName = forwardedFromName?.trim()?.take(48)?.takeIf { it.isNotEmpty() },
+            topicName = cleanTopic,
+            isSilent = isSilent,
+            expiresAtMs = expiresAt,
+            createdAtMs = nowMs,
+        )
+        val preview = buildMessagePreview(messageType, cleanBody, null)
+        dao.insertMessageAndUpdateConversation(
+            message = entity,
+            preview = preview,
+            incrementUnread = false,
+            updateLastMessage = true,
+        )
+        entity.toDomain()
+    }
+
+    suspend fun createGuestOptimisticMediaMessage(
+        conversationId: String,
+        clientMsgId: String,
+        attachmentId: String,
+        senderId: String,
+        senderName: String,
+        messageType: ChatMessageType,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        localFilePath: String,
+        caption: String = "",
+        durationMs: Long = 0L,
+        isViewOnce: Boolean = false,
+        replyToMessageId: String? = null,
+        topicName: String? = null,
+        isSilent: Boolean = false,
+        status: ChatMessageStatus = ChatMessageStatus.SENDING,
+        nowMs: Long = System.currentTimeMillis(),
+    ): ChatMessage? = withContext(Dispatchers.IO) {
+        val conv = dao.getConversationById(conversationId) ?: return@withContext null
+        val safeClientMsgId = clientMsgId.trim().take(80).ifBlank { UUID.randomUUID().toString() }
+        val existing = dao.findMessageByClientId(conversationId, safeClientMsgId)
+        if (existing != null) {
+            return@withContext hydrateMessages(conversationId, listOf(existing)).first()
+        }
+        val replyTarget = replyToMessageId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { dao.getMessageById(it) }
+            ?.takeIf { it.conversationId == conversationId && !it.isDeleted }
+        val replyPreview = replyTarget?.let { target ->
+            buildMessagePreview(
+                messageType = ChatMessageType.entries.firstOrNull { t -> t.name == target.messageType }
+                    ?: ChatMessageType.TEXT,
+                body = target.body,
+                attachmentName = dao.getAttachmentsForMessage(target.id).firstOrNull()?.fileName,
+            ).take(120)
+        }
+        val expiresAt = if (conv.autoDeleteSeconds > 0) nowMs + conv.autoDeleteSeconds * 1000L else null
+        val cleanTopic = topicName?.replace("\u0000", "")?.trim()?.take(24)?.takeIf { it.isNotEmpty() }
+        val cleanCaption = caption.replace("\u0000", "").trim().take(1500)
+        val localMsgId = "local_${UUID.randomUUID()}"
+        val msgEntity = ChatMessageEntity(
+            id = localMsgId,
+            clientMsgId = safeClientMsgId,
+            conversationId = conversationId,
+            senderId = senderId,
+            senderName = senderName.trim().take(48).ifBlank { "Guest" },
+            senderRole = SenderRole.GUEST.name,
+            messageType = messageType.name,
+            body = cleanCaption,
+            status = status.name,
+            replyToMessageId = replyTarget?.id,
+            replyPreviewText = replyPreview,
+            replySenderName = replyTarget?.senderName,
+            topicName = cleanTopic,
+            isSilent = isSilent,
+            expiresAtMs = expiresAt,
+            createdAtMs = nowMs,
+        )
+        val attEntity = ChatAttachmentEntity(
+            id = attachmentId.ifBlank { "local_att_${UUID.randomUUID()}" },
+            messageId = localMsgId,
+            conversationId = conversationId,
+            fileName = fileName,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            localFilePath = localFilePath,
+            durationMs = durationMs.coerceAtLeast(0L),
+            caption = cleanCaption,
+            isViewOnce = isViewOnce,
+            viewedByPeer = false,
+            createdAtMs = nowMs,
+        )
+        val preview = buildMessagePreview(messageType, cleanCaption, fileName)
+        dao.insertMediaMessageTransaction(
+            message = msgEntity,
+            attachment = attEntity,
+            preview = preview,
+            incrementUnread = false,
+            updateLastMessage = true,
+        )
+        msgEntity.toDomain(attachments = listOf(attEntity.toDomain()))
+    }
+
+    suspend fun setMessageStatus(messageId: String, status: ChatMessageStatus) =
+        withContext(Dispatchers.IO) {
+            dao.setMessageStatus(messageId, status.name)
+        }
+
+    suspend fun reconcileClientMessage(
+        conversationId: String,
+        clientMsgId: String,
+        serverMsgId: String,
+        status: ChatMessageStatus,
+        createdAtMs: Long,
+        expiresAtMs: Long?,
+    ) = withContext(Dispatchers.IO) {
+        dao.reconcileClientMessageWithServer(
+            conversationId = conversationId,
+            clientMsgId = clientMsgId,
+            serverMsgId = serverMsgId,
+            status = status.name,
+            createdAtMs = createdAtMs,
+            expiresAtMs = expiresAtMs,
+        )
+    }
+
+    suspend fun reconcileMediaUpload(
+        conversationId: String,
+        clientMsgId: String,
+        serverMsgId: String,
+        serverAttachmentId: String,
+        status: ChatMessageStatus,
+        createdAtMs: Long,
+        expiresAtMs: Long?,
+    ) = withContext(Dispatchers.IO) {
+        dao.reconcileMediaUploadWithServer(
+            conversationId = conversationId,
+            clientMsgId = clientMsgId,
+            serverMsgId = serverMsgId,
+            serverAttachmentId = serverAttachmentId,
+            status = status.name,
+            createdAtMs = createdAtMs,
+            expiresAtMs = expiresAtMs,
+        )
+    }
+
+    suspend fun updateAttachmentLocalPath(attachmentId: String, localFilePath: String) =
+        withContext(Dispatchers.IO) {
+            dao.updateAttachmentLocalPath(attachmentId, localFilePath)
+        }
+
+    suspend fun upsertSyncedConversations(
+        conversations: List<ChatConversation>,
+        participantsByConv: Map<String, List<ChatParticipant>>,
+    ) = withContext(Dispatchers.IO) {
+        for (conv in conversations) {
+            val existing = dao.getConversationById(conv.id)
+            val entity = if (existing != null) {
+                existing.copy(
+                    type = conv.type.name,
+                    title = conv.title,
+                    peerId = conv.peerId,
+                    peerIp = conv.peerIp ?: existing.peerIp,
+                    avatarColorIndex = conv.avatarColorIndex,
+                    avatarEmoji = conv.avatarEmoji,
+                    description = conv.description,
+                    inviteCode = conv.inviteCode,
+                    autoDeleteSeconds = conv.autoDeleteSeconds,
+                    lastMessageId = conv.lastMessageId ?: existing.lastMessageId,
+                    lastMessagePreview = if (conv.lastMessageAtMs >= existing.lastMessageAtMs && conv.lastMessagePreview.isNotBlank()) {
+                        conv.lastMessagePreview
+                    } else existing.lastMessagePreview,
+                    lastMessageAtMs = maxOf(existing.lastMessageAtMs, conv.lastMessageAtMs),
+                    updatedAtMs = maxOf(existing.updatedAtMs, conv.updatedAtMs),
+                )
+            } else {
+                ChatConversationEntity(
+                    id = conv.id,
+                    type = conv.type.name,
+                    title = conv.title,
+                    peerId = conv.peerId,
+                    peerIp = conv.peerIp,
+                    avatarColorIndex = conv.avatarColorIndex,
+                    avatarEmoji = conv.avatarEmoji,
+                    description = conv.description,
+                    lastMessageId = conv.lastMessageId,
+                    lastMessagePreview = conv.lastMessagePreview,
+                    lastMessageAtMs = conv.lastMessageAtMs,
+                    autoDeleteSeconds = conv.autoDeleteSeconds,
+                    inviteCode = conv.inviteCode,
+                    createdAtMs = conv.createdAtMs,
+                    updatedAtMs = conv.updatedAtMs,
+                )
+            }
+            dao.upsertConversation(entity)
+            val parts = participantsByConv[conv.id].orEmpty()
+            if (parts.isNotEmpty()) {
+                dao.deleteParticipantsForConversation(conv.id)
+                parts.forEach { p ->
+                    dao.upsertParticipant(
+                        ChatParticipantEntity(
+                            id = "${conv.id}:${p.peerId}",
+                            conversationId = conv.id,
+                            peerId = p.peerId,
+                            displayName = p.displayName,
+                            clientIp = p.clientIp,
+                            role = p.role.name,
+                            avatarColorIndex = p.avatarColorIndex,
+                            isOnline = p.isOnline,
+                            lastActiveAtMs = p.lastActiveAtMs,
+                            isMuted = p.isMuted,
+                            isBlocked = p.isBlocked,
+                            joinedAtMs = p.joinedAtMs,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun upsertSyncedRemoteMessage(
+        message: ChatMessage,
+        localViewerPeerId: String,
+        isViewingConversation: Boolean,
+        incrementUnreadIfNew: Boolean = true,
+    ): SyncedMessageUpsertResult? = withContext(Dispatchers.IO) {
+        if (dao.getConversationById(message.conversationId) == null) return@withContext null
+        val existingById = dao.getMessageById(message.id)
+        val existingByClient = if (existingById == null) {
+            dao.findMessageByClientId(message.conversationId, message.clientMsgId)
+        } else null
+        val existing = existingById ?: existingByClient
+
+        if (existing != null && existing.id != message.id) {
+            dao.reconcileClientMessageWithServer(
+                conversationId = message.conversationId,
+                clientMsgId = message.clientMsgId,
+                serverMsgId = message.id,
+                status = message.status.name,
+                createdAtMs = message.createdAtMs,
+                expiresAtMs = message.expiresAtMs,
+            )
+        }
+
+        val entity = ChatMessageEntity(
+            id = message.id,
+            clientMsgId = message.clientMsgId,
+            conversationId = message.conversationId,
+            senderId = message.senderId,
+            senderName = message.senderName,
+            senderRole = message.senderRole.name,
+            messageType = message.messageType.name,
+            body = message.body,
+            status = message.status.name,
+            replyToMessageId = message.replyToMessageId,
+            replyPreviewText = message.replyPreviewText,
+            replySenderName = message.replySenderName,
+            forwardedFromName = message.forwardedFromName,
+            topicName = message.topicName,
+            isEdited = message.isEdited,
+            editedAtMs = message.editedAtMs,
+            isDeleted = message.isDeleted,
+            isPinned = message.isPinned,
+            isSilent = message.isSilent,
+            scheduledForMs = message.scheduledForMs,
+            expiresAtMs = message.expiresAtMs,
+            createdAtMs = message.createdAtMs,
+            deliveredAtMs = message.deliveredAtMs,
+            readAtMs = message.readAtMs,
+            hiddenForPeerIds = ChatIds.encodeHiddenPeerIds(message.hiddenForPeerIds),
+            sendWhenOnline = message.sendWhenOnline,
+        )
+
+        val existingAttPaths = dao.getAttachmentsForMessage(message.id).associate { it.id to it.localFilePath }
+        val isNew = existing == null
+        val preview = buildMessagePreview(
+            messageType = message.messageType,
+            body = message.body,
+            attachmentName = message.primaryAttachment?.fileName,
+        )
+        val shouldIncUnread = incrementUnreadIfNew &&
+            isNew &&
+            message.senderId != localViewerPeerId &&
+            message.senderRole != SenderRole.SYSTEM &&
+            !isViewingConversation
+
+        dao.upsertMessage(entity)
+        val conv = dao.getConversationById(message.conversationId)
+        if (conv != null && (message.createdAtMs >= conv.lastMessageAtMs || existing?.id == conv.lastMessageId)) {
+            dao.updateConversationLastMessage(
+                conversationId = message.conversationId,
+                messageId = message.id,
+                preview = if (message.isDeleted) "Message deleted" else preview,
+                createdAtMs = message.createdAtMs,
+                unreadDelta = if (shouldIncUnread) 1 else 0,
+            )
+        } else if (shouldIncUnread) {
+            dao.updateConversationLastMessage(
+                conversationId = message.conversationId,
+                messageId = conv?.lastMessageId ?: message.id,
+                preview = conv?.lastMessagePreview ?: preview,
+                createdAtMs = conv?.lastMessageAtMs ?: message.createdAtMs,
+                unreadDelta = 1,
+            )
+        }
+
+        if (message.attachments.isNotEmpty()) {
+            val localAtts = dao.getAttachmentsForMessage(message.id)
+            localAtts.filter { local -> message.attachments.none { it.id == local.id } }
+                .forEach { _ -> }
+            if (localAtts.any { local -> message.attachments.none { it.id == local.id } }) {
+                dao.deleteAttachmentsForMessage(message.id)
+            }
+            for (att in message.attachments) {
+                val preservedPath = existingAttPaths[att.id]?.takeIf { it.isNotBlank() }
+                    ?: att.localFilePath.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+                    ?: ""
+                dao.insertAttachment(
+                    ChatAttachmentEntity(
+                        id = att.id,
+                        messageId = message.id,
+                        conversationId = message.conversationId,
+                        fileName = att.fileName,
+                        mimeType = att.mimeType,
+                        sizeBytes = att.sizeBytes,
+                        localFilePath = preservedPath,
+                        thumbnailPath = att.thumbnailPath,
+                        durationMs = att.durationMs,
+                        width = att.width,
+                        height = att.height,
+                        caption = att.caption,
+                        isViewOnce = att.isViewOnce,
+                        viewedByPeer = att.viewedByPeer,
+                        createdAtMs = att.createdAtMs.takeIf { it > 0L } ?: message.createdAtMs,
+                    ),
+                )
+            }
+        }
+
+        dao.replaceReactionsForMessage(
+            messageId = message.id,
+            reactions = message.reactions.map { rx ->
+                ChatReactionEntity(
+                    id = rx.id.ifBlank { "${message.id}:${rx.actorId}:${rx.emoji}" },
+                    messageId = message.id,
+                    conversationId = message.conversationId,
+                    actorId = rx.actorId,
+                    actorName = rx.actorName,
+                    emoji = rx.emoji,
+                    createdAtMs = rx.createdAtMs,
+                )
+            },
+        )
+
+        getMessageById(message.id)?.let { SyncedMessageUpsertResult(it, isNewMessage = isNew) }
+    }
+
+    suspend fun applyRemoteMessageEdited(
+        messageId: String,
+        newBody: String,
+        editedAtMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        val existing = dao.getMessageById(messageId) ?: return@withContext
+        dao.updateMessageEdited(messageId, newBody, editedAtMs)
+        val latest = dao.getMostRecentMessage(existing.conversationId)
+        if (latest?.id == messageId) {
+            dao.updateConversationPreviewOnly(
+                conversationId = existing.conversationId,
+                preview = newBody.lineSequence().firstOrNull()?.trim().orEmpty().take(90),
+                updatedAtMs = editedAtMs,
+            )
+        }
+    }
+
+    suspend fun applyRemoteMessageDeletedForEveryone(messageId: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getMessageById(messageId) ?: return@withContext
+        val paths = dao.deleteMessageCascadeForEveryone(messageId)
+        mediaStorage.deleteOwnedFiles(paths)
+        val latest = dao.getMostRecentMessage(existing.conversationId)
+        if (latest?.id == messageId) {
+            dao.updateConversationPreviewOnly(
+                conversationId = existing.conversationId,
+                preview = "Message deleted",
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    suspend fun applyRemoteMessageHidden(messageId: String, actorId: String) = withContext(Dispatchers.IO) {
+        val entity = dao.getMessageById(messageId) ?: return@withContext
+        val hidden = ChatIds.parseHiddenPeerIds(entity.hiddenForPeerIds) + actorId
+        dao.updateMessageHiddenForPeers(messageId, ChatIds.encodeHiddenPeerIds(hidden))
+    }
+
+    suspend fun applyRemoteMessagePinned(messageId: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+        dao.setMessagePinned(messageId, pinned)
+    }
+
+    suspend fun applyRemoteReactions(
+        messageId: String,
+        conversationId: String,
+        reactions: List<ChatReaction>,
+    ) = withContext(Dispatchers.IO) {
+        if (dao.getMessageById(messageId) == null) return@withContext
+        dao.replaceReactionsForMessage(
+            messageId = messageId,
+            reactions = reactions.map { rx ->
+                ChatReactionEntity(
+                    id = rx.id.ifBlank { "$messageId:${rx.actorId}:${rx.emoji}" },
+                    messageId = messageId,
+                    conversationId = conversationId,
+                    actorId = rx.actorId,
+                    actorName = rx.actorName,
+                    emoji = rx.emoji,
+                    createdAtMs = rx.createdAtMs,
+                )
+            },
+        )
+    }
+
+    suspend fun applyRemoteMessageStatus(
+        conversationId: String,
+        status: ChatMessageStatus,
+        messageIds: List<String>,
+        timestampMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        if (messageIds.isEmpty()) return@withContext
+        for (chunk in messageIds.distinct().chunked(50)) {
+            when (status) {
+                ChatMessageStatus.DELIVERED -> dao.markMessagesDelivered(conversationId, chunk, timestampMs)
+                ChatMessageStatus.READ -> dao.markSpecificMessagesRead(conversationId, chunk, timestampMs)
+                else -> {}
+            }
+        }
+    }
+
+    suspend fun applyRemoteAttachmentViewed(attachmentId: String) = withContext(Dispatchers.IO) {
+        val att = dao.getAttachmentById(attachmentId) ?: return@withContext
+        dao.markAttachmentViewedByPeer(attachmentId)
+        if (att.localFilePath.isNotBlank()) {
+            mediaStorage.deleteOwnedFiles(listOf(att.localFilePath))
+        }
+    }
+
+    suspend fun applyRemoteMessageExpired(messageId: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getMessageById(messageId) ?: return@withContext
+        val paths = dao.hardDeleteMessageCascade(messageId)
+        mediaStorage.deleteOwnedFiles(paths)
+        val latest = dao.getMostRecentMessage(existing.conversationId)
+        val preview = if (latest == null) {
+            "Messages disappeared"
+        } else {
+            val mType = ChatMessageType.entries.firstOrNull { it.name == latest.messageType } ?: ChatMessageType.TEXT
+            buildMessagePreview(mType, latest.body, dao.getAttachmentsForMessage(latest.id).firstOrNull()?.fileName)
+        }
+        dao.updateConversationPreviewOnly(existing.conversationId, preview, System.currentTimeMillis())
+    }
+
+    suspend fun applyRemoteGroupParticipants(
+        conversationId: String,
+        participants: List<ChatParticipant>,
+    ) = withContext(Dispatchers.IO) {
+        if (dao.getConversationById(conversationId) == null) return@withContext
+        dao.deleteParticipantsForConversation(conversationId)
+        participants.forEach { p ->
+            dao.upsertParticipant(
+                ChatParticipantEntity(
+                    id = "$conversationId:${p.peerId}",
+                    conversationId = conversationId,
+                    peerId = p.peerId,
+                    displayName = p.displayName,
+                    clientIp = p.clientIp,
+                    role = p.role.name,
+                    avatarColorIndex = p.avatarColorIndex,
+                    isOnline = p.isOnline,
+                    lastActiveAtMs = p.lastActiveAtMs,
+                    isMuted = p.isMuted,
+                    isBlocked = p.isBlocked,
+                    joinedAtMs = p.joinedAtMs,
+                ),
+            )
+        }
     }
 }
 

@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -88,6 +89,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -313,7 +318,7 @@ fun TextShareScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                     titleContentColor = PrimaryText,
                     navigationIconContentColor = PrimaryText,
                 ),
@@ -323,6 +328,15 @@ fun TextShareScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricBlue.copy(alpha = 0.09f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -338,14 +352,36 @@ fun TextShareScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         color = MidnightSurface,
-                        border = BorderStroke(1.dp, BorderSlate),
+                        border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.28f)),
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Compose Snippet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = PrimaryText,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ElectricBlue.copy(alpha = 0.12f),
+                                ) {
+                                    Text(
+                                        text = "Syncs on LAN",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ElectricBlue,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = { draft = it },
@@ -726,7 +762,7 @@ private fun TextShareCard(
             )
             .animateContentSize()
             .testTag("text_item_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = cardColor,
         border = BorderStroke(
             width = borderWidth,
@@ -735,13 +771,20 @@ private fun TextShareCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val badgeColor = if (item.sender == TextSender.HOST) ElectricBlue else SuccessGreen
+                val timeLabel = remember(item.createdAtMs) { formatTime(item.createdAtMs) }
+                val metaText = buildString {
+                    append(item.senderLabel)
+                    if (timeLabel.isNotEmpty()) append(" • $timeLabel")
+                    if (item.isArchived) append(" • Archived")
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -762,20 +805,19 @@ private fun TextShareCard(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    val badgeColor = if (item.sender == TextSender.HOST) ElectricBlue else SuccessGreen
-                    val timeLabel = remember(item.createdAtMs) { formatTime(item.createdAtMs) }
-                    val metaText = buildString {
-                        append(item.senderLabel)
-                        if (timeLabel.isNotEmpty()) append(" • $timeLabel")
-                        if (item.isArchived) append(" • Archived")
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeColor.copy(alpha = 0.13f),
+                    ) {
+                        Text(
+                            text = metaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
                     }
-                    Text(
-                        text = metaText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = badgeColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
                 Text(
                     text = "${item.content.length} chars",
@@ -816,6 +858,8 @@ private fun TextShareCard(
                     )
                 }
             }
+
+            HorizontalDivider(color = BorderSlate.copy(alpha = 0.45f))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

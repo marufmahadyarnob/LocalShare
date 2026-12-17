@@ -35,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
+import com.example.chat.model.ChatAttachment
 import com.example.chat.model.ChatConversation
+import com.example.chat.model.ChatIds
 import com.example.chat.model.ChatMessage
 import com.example.chat.model.ChatParticipant
 import com.example.chat.model.ChatPreferences
@@ -43,6 +45,10 @@ import com.example.chat.model.ParticipantRole
 import com.example.domain.model.ClientSessionInfo
 import com.example.domain.model.NetworkSnapshot
 import com.example.domain.model.ServerState
+import com.example.hotspot.HotspotGuestState
+import com.example.hotspot.HotspotHostState
+import com.example.p2p.P2pGuestConnectionStatus
+import com.example.p2p.P2pTransferItem
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.MidnightBackground
@@ -63,6 +69,19 @@ fun ChatDashboardScreen(
     networkSnapshot: NetworkSnapshot,
     qrBitmap: ImageBitmap?,
     sessions: List<ClientSessionInfo>,
+    viewerPeerId: String = ChatIds.HOST_PEER_ID,
+    isHotspotMode: Boolean = false,
+    isHotspotGuest: Boolean = false,
+    hotspotHostState: HotspotHostState? = null,
+    hotspotGuestState: HotspotGuestState? = null,
+    attachmentTransfers: Map<String, P2pTransferItem> = emptyMap(),
+    onSwitchToHotspotFiles: () -> Unit = {},
+    onStartHotspotSharing: () -> Unit = {},
+    onStopHotspotSharing: () -> Unit = {},
+    onJoinGroupByCode: (String) -> Unit = {},
+    onCancelAttachmentTransfer: (String) -> Unit = {},
+    onRetryAttachmentDownload: (String, ChatAttachment) -> Unit = { _, _ -> },
+    onRetryFailedMessage: (ChatMessage) -> Unit = {},
     observeMessages: (String, Int) -> Flow<List<ChatMessage>>,
     observeParticipants: (String) -> Flow<List<ChatParticipant>> = { flowOf(emptyList()) },
     loadKnownGuestPeers: suspend () -> List<ChatParticipant> = { emptyList() },
@@ -129,7 +148,19 @@ fun ChatDashboardScreen(
     val activeConversation = remember(conversations, activeConversationId) {
         conversations.firstOrNull { it.id == activeConversationId }
     }
-    val hasActiveQr = !serverState.qrPayload.isNullOrBlank() && qrBitmap != null
+    val hasActiveQr = if (isHotspotMode) {
+        !hotspotHostState?.qrPayloadUri.isNullOrBlank() && qrBitmap != null
+    } else {
+        !serverState.qrPayload.isNullOrBlank() && qrBitmap != null
+    }
+    val offlineBannerText = when {
+        isHotspotMode && isHotspotGuest &&
+            hotspotGuestState?.connectionInfo?.status != P2pGuestConnectionStatus.CONNECTED ->
+            "Host is offline — messages queued here will send automatically once reconnected."
+        isHotspotMode && !isHotspotGuest && hotspotHostState?.isSharingActive != true ->
+            "Hotspot sharing is stopped — start sharing to deliver new messages."
+        else -> null
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -148,6 +179,14 @@ fun ChatDashboardScreen(
                     networkSnapshot = networkSnapshot,
                     sessions = sessions,
                     hasActiveQr = hasActiveQr,
+                    isHotspotMode = isHotspotMode,
+                    isHotspotGuest = isHotspotGuest,
+                    hotspotHostState = hotspotHostState,
+                    hotspotGuestState = hotspotGuestState,
+                    onSwitchToHotspotFiles = onSwitchToHotspotFiles,
+                    onStartHotspotSharing = onStartHotspotSharing,
+                    onStopHotspotSharing = onStopHotspotSharing,
+                    onJoinGroupByCode = onJoinGroupByCode,
                     onSelectConversation = { onSelectConversation(it) },
                     onStartServer = onStartServer,
                     onStopServer = onStopServer,
@@ -188,6 +227,16 @@ fun ChatDashboardScreen(
                             typingPeerName = typingPeers[activeConversation.id],
                             showBackButton = false,
                             chatPreferences = chatPreferences,
+                            viewerPeerId = viewerPeerId,
+                            isHotspotMode = isHotspotMode,
+                            isHotspotGuest = isHotspotGuest,
+                            offlineBannerText = offlineBannerText,
+                            attachmentTransfers = attachmentTransfers,
+                            onCancelAttachmentTransfer = onCancelAttachmentTransfer,
+                            onRetryAttachmentDownload = { att ->
+                                onRetryAttachmentDownload(activeConversation.id, att)
+                            },
+                            onRetryFailedMessage = onRetryFailedMessage,
                             observeMessages = observeMessages,
                             observeParticipants = observeParticipants,
                             loadKnownGuestPeers = loadKnownGuestPeers,
@@ -269,7 +318,11 @@ fun ChatDashboardScreen(
                                         color = PrimaryText,
                                     )
                                     Text(
-                                        text = "Pick a Guest chat or Group on the left to message in real time over Wi-Fi.",
+                                        text = if (isHotspotMode) {
+                                            "Pick a Hotspot peer chat or Group on the left to message directly."
+                                        } else {
+                                            "Pick a Guest chat or Group on the left to message in real time over Wi-Fi."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SecondaryText,
                                     )
@@ -302,6 +355,14 @@ fun ChatDashboardScreen(
                         networkSnapshot = networkSnapshot,
                         sessions = sessions,
                         hasActiveQr = hasActiveQr,
+                        isHotspotMode = isHotspotMode,
+                        isHotspotGuest = isHotspotGuest,
+                        hotspotHostState = hotspotHostState,
+                        hotspotGuestState = hotspotGuestState,
+                        onSwitchToHotspotFiles = onSwitchToHotspotFiles,
+                        onStartHotspotSharing = onStartHotspotSharing,
+                        onStopHotspotSharing = onStopHotspotSharing,
+                        onJoinGroupByCode = onJoinGroupByCode,
                         onSelectConversation = { onSelectConversation(it) },
                         onStartServer = onStartServer,
                         onStopServer = onStopServer,
@@ -326,6 +387,16 @@ fun ChatDashboardScreen(
                         typingPeerName = typingPeers[conv.id],
                         showBackButton = true,
                         chatPreferences = chatPreferences,
+                        viewerPeerId = viewerPeerId,
+                        isHotspotMode = isHotspotMode,
+                        isHotspotGuest = isHotspotGuest,
+                        offlineBannerText = offlineBannerText,
+                        attachmentTransfers = attachmentTransfers,
+                        onCancelAttachmentTransfer = onCancelAttachmentTransfer,
+                        onRetryAttachmentDownload = { att ->
+                            onRetryAttachmentDownload(conv.id, att)
+                        },
+                        onRetryFailedMessage = onRetryFailedMessage,
                         observeMessages = observeMessages,
                         observeParticipants = observeParticipants,
                         loadKnownGuestPeers = loadKnownGuestPeers,
@@ -377,3 +448,4 @@ fun ChatDashboardScreen(
         }
     }
 }
+

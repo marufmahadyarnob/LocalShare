@@ -44,8 +44,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.chat.ChatNotificationHelper
+import com.example.chat.model.ChatIds
 import com.example.chat.model.ChatParticipant
 import com.example.chat.model.ConversationType
+import com.example.domain.model.ConnectionMode
+import com.example.domain.model.HotspotRole
 import com.example.domain.model.InterfaceMode
 import com.example.ui.chat.ChatControlPanelScreen
 import com.example.ui.chat.ChatDashboardScreen
@@ -55,6 +58,7 @@ import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.FilesFilter
 import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.HotspotDashboardScreen
 import com.example.ui.screens.QrFullscreenDialog
 import com.example.ui.screens.ReceiveScreen
 import com.example.ui.screens.SettingsScreen
@@ -185,6 +189,17 @@ private fun LocalShareRoot(
     val chatPreferences by viewModel.chatPreferences.collectAsStateWithLifecycle()
     val wsConnectedCount by viewModel.wsConnectedCount.collectAsStateWithLifecycle()
 
+    val hotspotHostState by viewModel.hotspotHostState.collectAsStateWithLifecycle()
+    val hotspotGuestState by viewModel.hotspotGuestState.collectAsStateWithLifecycle()
+    val hotspotDiagnostics by viewModel.hotspotDiagnostics.collectAsStateWithLifecycle()
+    val hotspotTransfers by viewModel.hotspotTransfers.collectAsStateWithLifecycle()
+    val hotspotRemoteFiles by viewModel.hotspotRemoteFiles.collectAsStateWithLifecycle()
+    val hotspotQrBitmap by viewModel.hotspotQrBitmap.collectAsStateWithLifecycle()
+    val hotspotGuestConversations by viewModel.hotspotGuestConversations.collectAsStateWithLifecycle()
+    val hotspotGuestActiveConversationId by viewModel.hotspotGuestActiveConversationId.collectAsStateWithLifecycle()
+    val hotspotGuestTypingPeers by viewModel.hotspotGuestTypingPeers.collectAsStateWithLifecycle()
+    val hotspotChatAttachmentTransfers by viewModel.hotspotChatAttachmentTransfers.collectAsStateWithLifecycle()
+
     var showQrFullscreen by remember { mutableStateOf(false) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var knownGuestPeers by remember { mutableStateOf<List<ChatParticipant>>(emptyList()) }
@@ -246,9 +261,16 @@ private fun LocalShareRoot(
         }
     }
 
-    LaunchedEffect(currentRoute, settings.interfaceMode) {
-        if (currentRoute != Routes.HOME || settings.interfaceMode != InterfaceMode.CHAT) {
+    LaunchedEffect(currentRoute, settings.interfaceMode, settings.connectionMode, settings.hotspotRole) {
+        val inChatMode = currentRoute == Routes.HOME && settings.interfaceMode == InterfaceMode.CHAT
+        val inHotspotGuestChat = inChatMode &&
+            settings.connectionMode == ConnectionMode.HOTSPOT_P2P &&
+            settings.hotspotRole == HotspotRole.GUEST
+        if (!inChatMode || inHotspotGuestChat) {
             viewModel.setActiveChatConversation(null)
+        }
+        if (!inHotspotGuestChat) {
+            viewModel.setActiveGuestChatConversation(null)
         }
     }
 
@@ -272,7 +294,11 @@ private fun LocalShareRoot(
             viewModel.updateInterfaceMode(InterfaceMode.CHAT)
         }
         navController.popBackStack(Routes.HOME, inclusive = false)
-        viewModel.setActiveChatConversation(convId)
+        if (settings.connectionMode == ConnectionMode.HOTSPOT_P2P && settings.hotspotRole == HotspotRole.GUEST) {
+            viewModel.setActiveGuestChatConversation(convId)
+        } else {
+            viewModel.setActiveChatConversation(convId)
+        }
         onConsumeDeepLinkConversation()
     }
 
@@ -305,13 +331,256 @@ private fun LocalShareRoot(
         },
     ) {
         composable(Routes.HOME) {
-            AnimatedContent(
-                targetState = settings.interfaceMode,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                label = "home_interface_mode_switch",
-            ) { mode ->
-                when (mode) {
-                    InterfaceMode.FILE_SHARING -> HomeScreen(
+            if (settings.connectionMode == ConnectionMode.HOTSPOT_P2P) {
+                AnimatedContent(
+                    targetState = settings.interfaceMode,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                    label = "hotspot_interface_mode_switch",
+                ) { mode ->
+                    when (mode) {
+                        InterfaceMode.FILE_SHARING -> {
+                            val roleConvs = if (settings.hotspotRole == HotspotRole.GUEST) {
+                                hotspotGuestConversations
+                            } else {
+                                chatConversations
+                            }
+                            val unreadChatCount = remember(roleConvs) {
+                                roleConvs.filter { !it.isArchived }.sumOf { it.unreadCount }
+                            }
+                            HotspotDashboardScreen(
+                                settings = settings,
+                                hostState = hotspotHostState,
+                                guestState = hotspotGuestState,
+                                diagnostics = hotspotDiagnostics,
+                                qrBitmap = hotspotQrBitmap,
+                                files = files,
+                                pendingUploadsCount = pendingUploads.size,
+                                transfers = hotspotTransfers,
+                                remoteHostFiles = hotspotRemoteFiles,
+                                hotspotSettingsIntents = remember { viewModel.hotspotSettingsIntents() },
+                                wifiSettingsIntent = remember { viewModel.wifiSettingsIntent() },
+                                onSelectRole = viewModel::updateHotspotRole,
+                                onStartHostSharing = viewModel::startHotspotHostSharing,
+                                onStopHostSharing = viewModel::stopHotspotHostSharing,
+                                onDisconnectPeer = viewModel::disconnectHotspotPeer,
+                                onBlockPeer = viewModel::blockHotspotPeer,
+                                onAddHostFiles = viewModel::addHostFiles,
+                                onStartGuestScanning = viewModel::startHotspotGuestScanning,
+                                onStopGuestScanning = viewModel::stopHotspotGuestScanning,
+                                onConnectGuestQr = viewModel::connectHotspotGuestQr,
+                                onConnectGuestManual = viewModel::connectHotspotGuestManual,
+                                onDisconnectGuest = viewModel::disconnectHotspotGuest,
+                                onRefreshRemoteFiles = viewModel::refreshHotspotRemoteFiles,
+                                onSendGuestFiles = viewModel::sendHotspotGuestFiles,
+                                onDownloadRemoteFiles = viewModel::downloadHotspotRemoteFiles,
+                                onPauseTransfer = viewModel::pauseHotspotTransfer,
+                                onResumeTransfer = viewModel::resumeHotspotTransfer,
+                                onRetryTransfer = viewModel::retryHotspotTransfer,
+                                onCancelTransfer = viewModel::cancelHotspotTransfer,
+                                onClearFinishedTransfers = viewModel::clearFinishedHotspotTransfers,
+                                onRefreshDiagnostics = viewModel::refreshHotspotDiagnostics,
+                                onOpenQrFullscreen = { showQrFullscreen = true },
+                                onOpenSendScreen = { navController.navigate(Routes.SEND) },
+                                onOpenReceiveScreen = { navController.navigate(Routes.RECEIVE) },
+                                onOpenFile = viewModel::openFile,
+                                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                                chatUnreadCount = unreadChatCount,
+                                onOpenHotspotChat = { viewModel.updateInterfaceMode(InterfaceMode.CHAT) },
+                            )
+                        }
+
+                        InterfaceMode.CHAT -> {
+                            val isGuestRole = settings.hotspotRole == HotspotRole.GUEST
+                            if (isGuestRole) {
+                                ChatDashboardScreen(
+                                    conversations = hotspotGuestConversations,
+                                    activeConversationId = hotspotGuestActiveConversationId,
+                                    typingPeers = hotspotGuestTypingPeers,
+                                    chatPreferences = chatPreferences,
+                                    serverState = serverState,
+                                    networkSnapshot = networkState,
+                                    qrBitmap = hotspotQrBitmap,
+                                    sessions = sessions,
+                                    viewerPeerId = viewModel.hotspotGuestPeerId,
+                                    isHotspotMode = true,
+                                    isHotspotGuest = true,
+                                    hotspotHostState = hotspotHostState,
+                                    hotspotGuestState = hotspotGuestState,
+                                    attachmentTransfers = hotspotChatAttachmentTransfers,
+                                    onSwitchToHotspotFiles = {
+                                        viewModel.updateInterfaceMode(InterfaceMode.FILE_SHARING)
+                                    },
+                                    onJoinGroupByCode = viewModel::joinHotspotGroupByCode,
+                                    onCancelAttachmentTransfer = viewModel::cancelHotspotChatTransfer,
+                                    onRetryAttachmentDownload = viewModel::retryGuestAttachmentDownload,
+                                    onRetryFailedMessage = viewModel::retryFailedGuestMessage,
+                                    observeMessages = viewModel::observeGuestMessages,
+                                    observeParticipants = viewModel::observeParticipants,
+                                    hasOlderMessages = viewModel::hasOlderGuestMessages,
+                                    searchMessages = viewModel::searchGuestChatMessages,
+                                    onSelectConversation = viewModel::setActiveGuestChatConversation,
+                                    onStartServer = viewModel::startServer,
+                                    onStopServer = viewModel::stopServer,
+                                    onRestartServer = viewModel::restartServer,
+                                    onOpenQrFullscreen = { showQrFullscreen = true },
+                                    onUrlCopied = {
+                                        Toast.makeText(context, "Pairing link copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onMessageCopied = {
+                                        Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onInviteCodeCopied = {
+                                        Toast.makeText(context, "Invite code copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onOpenDevices = { navController.navigate(Routes.DEVICES) },
+                                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                                    onSendMessage = { convId, body, replyId, topic, silent, _, _ ->
+                                        viewModel.sendGuestChatMessage(
+                                            conversationId = convId,
+                                            body = body,
+                                            replyToMessageId = replyId,
+                                            topicName = topic,
+                                            isSilent = silent,
+                                        )
+                                    },
+                                    onSendSticker = { convId, stickerId, replyId, topic, silent ->
+                                        viewModel.sendGuestSticker(convId, stickerId, replyId, topic, silent)
+                                    },
+                                    onSendMediaUris = { convId, uris, caption, topic, viewOnce, replyId, silent, _ ->
+                                        viewModel.sendGuestChatMediaUris(
+                                            conversationId = convId,
+                                            uris = uris,
+                                            caption = caption,
+                                            isViewOnce = viewOnce,
+                                            replyToMessageId = replyId,
+                                            topicName = topic,
+                                            isSilent = silent,
+                                        )
+                                    },
+                                    onSendVoiceNote = { convId, file, dur, replyId, topic, silent ->
+                                        viewModel.sendGuestVoiceNote(convId, file, dur, replyId, topic, silent)
+                                    },
+                                    onEditMessage = viewModel::editGuestMessage,
+                                    onDeleteMessage = viewModel::deleteGuestMessage,
+                                    onTogglePinMessage = viewModel::toggleGuestPinMessage,
+                                    onToggleReaction = viewModel::toggleGuestReaction,
+                                    onForwardMessages = viewModel::forwardGuestMessages,
+                                    onSetAutoDelete = viewModel::setGuestChatAutoDelete,
+                                    onMarkViewOnceViewed = viewModel::markViewOnceViewedByGuest,
+                                    onOpenOwnedMedia = viewModel::openOwnedMediaFile,
+                                    onExportOwnedMedia = viewModel::exportOwnedMediaToUri,
+                                    onTypingChanged = viewModel::setGuestChatTyping,
+                                    onMarkRead = viewModel::markGuestChatRead,
+                                    onSaveDraft = viewModel::saveGuestChatDraft,
+                                    onTogglePin = viewModel::togglePinGuestChat,
+                                    onToggleMute = viewModel::toggleMuteGuestChat,
+                                    onToggleArchive = viewModel::toggleArchiveGuestChat,
+                                    onToggleMarkUnread = viewModel::toggleMarkUnreadGuestChat,
+                                    onRenamePeer = viewModel::renameGuestChatPeer,
+                                    onDeleteConversation = viewModel::deleteGuestChatConversation,
+                                )
+                            } else {
+                                ChatDashboardScreen(
+                                    conversations = chatConversations,
+                                    activeConversationId = activeChatConversationId,
+                                    typingPeers = chatTypingPeers,
+                                    chatPreferences = chatPreferences,
+                                    serverState = serverState,
+                                    networkSnapshot = networkState,
+                                    qrBitmap = hotspotQrBitmap,
+                                    sessions = sessions,
+                                    viewerPeerId = ChatIds.HOST_PEER_ID,
+                                    isHotspotMode = true,
+                                    isHotspotGuest = false,
+                                    hotspotHostState = hotspotHostState,
+                                    hotspotGuestState = hotspotGuestState,
+                                    attachmentTransfers = hotspotChatAttachmentTransfers,
+                                    onSwitchToHotspotFiles = {
+                                        viewModel.updateInterfaceMode(InterfaceMode.FILE_SHARING)
+                                    },
+                                    onStartHotspotSharing = viewModel::startHotspotHostSharing,
+                                    onStopHotspotSharing = viewModel::stopHotspotHostSharing,
+                                    onCancelAttachmentTransfer = viewModel::cancelHotspotChatTransfer,
+                                    observeMessages = viewModel::observeMessages,
+                                    observeParticipants = viewModel::observeParticipants,
+                                    loadKnownGuestPeers = viewModel::loadKnownGuestPeers,
+                                    hasOlderMessages = viewModel::hasOlderMessages,
+                                    searchMessages = viewModel::searchChatMessages,
+                                    onSelectConversation = viewModel::setActiveChatConversation,
+                                    onStartServer = viewModel::startServer,
+                                    onStopServer = viewModel::stopServer,
+                                    onRestartServer = viewModel::restartServer,
+                                    onOpenQrFullscreen = { showQrFullscreen = true },
+                                    onUrlCopied = {
+                                        Toast.makeText(context, "Pairing link copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onMessageCopied = {
+                                        Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onInviteCodeCopied = {
+                                        Toast.makeText(context, "Invite code copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onOpenDevices = { navController.navigate(Routes.DEVICES) },
+                                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                                    onOpenCreateGroup = { showCreateGroupDialog = true },
+                                    onOpenChatControls = { navController.navigate(Routes.CHAT_CONTROLS) },
+                                    onSendMessage = { convId, body, replyId, topic, silent, sched, online ->
+                                        viewModel.sendHostChatMessage(
+                                            conversationId = convId,
+                                            body = body,
+                                            replyToMessageId = replyId,
+                                            topicName = topic,
+                                            isSilent = silent,
+                                            scheduledForMs = sched,
+                                            sendWhenOnline = online,
+                                        )
+                                    },
+                                    onSendSticker = { convId, stickerId, replyId, topic, silent ->
+                                        viewModel.sendHostSticker(convId, stickerId, replyId, topic, silent)
+                                    },
+                                    onSendMediaUris = { convId, uris, caption, topic, viewOnce, replyId, silent, online ->
+                                        viewModel.sendHostChatMediaUris(convId, uris, caption, viewOnce, replyId, topic, silent, online)
+                                    },
+                                    onSendVoiceNote = { convId, file, dur, replyId, topic, silent ->
+                                        viewModel.sendHostVoiceNote(convId, file, dur, replyId, topic, silent)
+                                    },
+                                    onEditMessage = viewModel::editHostMessage,
+                                    onDeleteMessage = viewModel::deleteHostMessage,
+                                    onTogglePinMessage = viewModel::toggleHostPinMessage,
+                                    onToggleReaction = viewModel::toggleHostReaction,
+                                    onForwardMessages = viewModel::forwardHostMessages,
+                                    onSetAutoDelete = viewModel::setChatAutoDelete,
+                                    onMarkViewOnceViewed = viewModel::markViewOnceViewedByHost,
+                                    onOpenOwnedMedia = viewModel::openOwnedMediaFile,
+                                    onExportOwnedMedia = viewModel::exportOwnedMediaToUri,
+                                    onTypingChanged = viewModel::setHostChatTyping,
+                                    onMarkRead = viewModel::markChatRead,
+                                    onSaveDraft = viewModel::saveChatDraft,
+                                    onTogglePin = viewModel::togglePinChat,
+                                    onToggleMute = viewModel::toggleMuteChat,
+                                    onToggleArchive = viewModel::toggleArchiveChat,
+                                    onToggleMarkUnread = viewModel::toggleMarkUnreadChat,
+                                    onRenamePeer = viewModel::renameChatPeer,
+                                    onDeleteConversation = viewModel::deleteChatConversation,
+                                    onUpdateGroupInfo = viewModel::updateGroupInfo,
+                                    onRegenerateInviteCode = viewModel::regenerateGroupInviteCode,
+                                    onAddGroupMembers = viewModel::addGroupMembers,
+                                    onSetMemberRole = viewModel::setGroupMemberRole,
+                                    onSetMemberMuted = viewModel::setGroupMemberMuted,
+                                    onRemoveMember = viewModel::removeGroupMember,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                AnimatedContent(
+                    targetState = settings.interfaceMode,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                    label = "home_interface_mode_switch",
+                ) { mode ->
+                    when (mode) {
+                        InterfaceMode.FILE_SHARING -> HomeScreen(
                         serverState = serverState,
                         networkSnapshot = networkState,
                         qrBitmap = qrBitmap,
@@ -434,6 +703,7 @@ private fun LocalShareRoot(
                     )
                 }
             }
+            }
         }
 
         composable(Routes.SEND) {
@@ -518,6 +788,8 @@ private fun LocalShareRoot(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 settings = settings,
+                onUpdateConnectionMode = viewModel::updateConnectionMode,
+                onUpdateHotspotRole = viewModel::updateHotspotRole,
                 onUpdateInterfaceMode = viewModel::updateInterfaceMode,
                 onUpdatePort = viewModel::updatePort,
                 onUpdateDeviceName = viewModel::updateDeviceName,
@@ -585,13 +857,21 @@ private fun LocalShareRoot(
     }
 
     if (showQrFullscreen) {
+        val isHotspot = settings.connectionMode == ConnectionMode.HOTSPOT_P2P
+        val activeQrBitmap = if (isHotspot) hotspotQrBitmap else qrBitmap
+        val activeQrData = if (isHotspot) hotspotHostState.qrPayloadUri else serverState.qrPayload
         QrFullscreenDialog(
-            qrBitmap = qrBitmap,
-            qrData = serverState.qrPayload,
+            qrBitmap = activeQrBitmap,
+            qrData = activeQrData,
             onCopyUrl = {
-                serverState.accessUrl?.let { url ->
-                    clipboardManager.setText(AnnotatedString(url))
-                    Toast.makeText(context, "Access URL copied", Toast.LENGTH_SHORT).show()
+                val toCopy = if (isHotspot) hotspotHostState.qrPayloadUri else serverState.accessUrl
+                toCopy?.let { value ->
+                    clipboardManager.setText(AnnotatedString(value))
+                    Toast.makeText(
+                        context,
+                        if (isHotspot) "Pairing link copied" else "Access URL copied",
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
             },
             onDismiss = { showQrFullscreen = false },

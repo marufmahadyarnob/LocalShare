@@ -94,6 +94,7 @@
     selectedTopicByConv: new Map(),
     addingTopicConvId: null,
     groupModalConvId: null,
+    animatedMsgIds: new Set(),
   };
 
   const els = {
@@ -296,6 +297,81 @@
     }
     return createSvg([{ tag: "polyline", attrs: { points: "4 13 9 18 20 6" } }]);
   }
+
+  const CHAT_ICONS = {
+    play: () => createSvg([{ tag: "polygon", attrs: { points: "7 4 19 12 7 20 7 4" } }]),
+    pause: () => createSvg([
+      { tag: "rect", attrs: { x: "6", y: "4", width: "4", height: "16", rx: "1" } },
+      { tag: "rect", attrs: { x: "14", y: "4", width: "4", height: "16", rx: "1" } },
+    ]),
+    film: () => createSvg([
+      { tag: "rect", attrs: { x: "2", y: "4", width: "20", height: "16", rx: "2.5" } },
+      { tag: "polygon", attrs: { points: "10 9 16 12 10 15 10 9" } },
+    ]),
+    file: () => createSvg([
+      { tag: "path", attrs: { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" } },
+      { tag: "polyline", attrs: { points: "14 2 14 8 20 8" } },
+    ]),
+    eye: () => createSvg([
+      { tag: "path", attrs: { d: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" } },
+      { tag: "circle", attrs: { cx: "12", cy: "12", r: "3" } },
+    ]),
+    pin: () => createSvg([
+      { tag: "path", attrs: { d: "M12 17v5" } },
+      { tag: "path", attrs: { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" } },
+    ]),
+    users: () => createSvg([
+      { tag: "path", attrs: { d: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" } },
+      { tag: "circle", attrs: { cx: "9", cy: "7", r: "4" } },
+      { tag: "path", attrs: { d: "M23 21v-2a4 4 0 0 0-3-3.87" } },
+      { tag: "path", attrs: { d: "M16 3.13a4 4 0 0 1 0 7.75" } },
+    ]),
+    reply: () => createSvg([
+      { tag: "polyline", attrs: { points: "9 14 4 9 9 4" } },
+      { tag: "path", attrs: { d: "M20 20v-7a4 4 0 0 0-4-4H4" } },
+    ]),
+    edit: () => createSvg([
+      { tag: "path", attrs: { d: "M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" } },
+      { tag: "path", attrs: { d: "M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" } },
+    ]),
+    copy: () => createSvg([
+      { tag: "rect", attrs: { x: "9", y: "9", width: "13", height: "13", rx: "2" } },
+      { tag: "path", attrs: { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" } },
+    ]),
+    forward: () => createSvg([
+      { tag: "polyline", attrs: { points: "15 14 20 9 15 4" } },
+      { tag: "path", attrs: { d: "M4 20v-7a4 4 0 0 1 4-4h12" } },
+    ]),
+    checkSquare: () => createSvg([
+      { tag: "polyline", attrs: { points: "9 11 12 14 22 4" } },
+      { tag: "path", attrs: { d: "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" } },
+    ]),
+    trash: () => createSvg([
+      { tag: "polyline", attrs: { points: "3 6 5 6 21 6" } },
+      { tag: "path", attrs: { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" } },
+      { tag: "path", attrs: { d: "M10 11v6" } },
+      { tag: "path", attrs: { d: "M14 11v6" } },
+    ]),
+    bellOff: () => createSvg([
+      { tag: "path", attrs: { d: "M13.73 21a2 2 0 0 1-3.46 0" } },
+      { tag: "path", attrs: { d: "M18.63 13A17.89 17.89 0 0 1 18 8" } },
+      { tag: "path", attrs: { d: "M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14" } },
+      { tag: "line", attrs: { x1: "1", y1: "1", x2: "23", y2: "23" } },
+    ]),
+    wifi: () => createSvg([
+      { tag: "path", attrs: { d: "M5 12.55a11 11 0 0 1 14.08 0" } },
+      { tag: "path", attrs: { d: "M8.53 16.11a6 6 0 0 1 6.95 0" } },
+      { tag: "line", attrs: { x1: "12", y1: "20", x2: "12.01", y2: "20" } },
+    ]),
+    clock: () => createSvg([
+      { tag: "circle", attrs: { cx: "12", cy: "12", r: "10" } },
+      { tag: "polyline", attrs: { points: "12 6 12 12 16 14" } },
+    ]),
+    tag: () => createSvg([
+      { tag: "path", attrs: { d: "M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" } },
+      { tag: "line", attrs: { x1: "7", y1: "7", x2: "7.01", y2: "7" } },
+    ]),
+  };
 
   function initialsFor(name) {
     const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
@@ -1079,6 +1155,7 @@
     chatState.activeConvId = convId;
     chatState.selectedIds.clear();
     chatState.addingTopicConvId = null;
+    chatState.animatedMsgIds.clear();
     clearReplyAndEdit();
     chatState.localUnreadByConv.set(convId, 0);
     els.chatRoot.classList.add("chat-show-thread");
@@ -1166,14 +1243,28 @@
       body.className = "chat-conv-body";
       const topRow = document.createElement("div");
       topRow.className = "chat-conv-top";
+      const titleWrap = document.createElement("span");
+      titleWrap.className = "chat-conv-title-wrap";
+      if (conv.isPinned) {
+        const pinBadge = document.createElement("span");
+        pinBadge.className = "chat-conv-badge-icon";
+        pinBadge.appendChild(CHAT_ICONS.pin());
+        titleWrap.appendChild(pinBadge);
+      }
+      if (isGroupConv(conv)) {
+        const grpBadge = document.createElement("span");
+        grpBadge.className = "chat-conv-badge-icon";
+        grpBadge.appendChild(CHAT_ICONS.users());
+        titleWrap.appendChild(grpBadge);
+      }
       const title = document.createElement("span");
       title.className = "chat-conv-title";
-      const groupPrefix = isGroupConv(conv) ? "👥 " : "";
-      title.textContent = `${conv.isPinned ? "📌 " : ""}${groupPrefix}${conv.title || chatState.hostName}`;
+      title.textContent = conv.title || chatState.hostName;
+      titleWrap.appendChild(title);
       const time = document.createElement("span");
       time.className = "chat-conv-time";
       time.textContent = formatListTime(conv.lastMessageAtMs || conv.lastActiveAtMs);
-      topRow.append(title, time);
+      topRow.append(titleWrap, time);
 
       const bottomRow = document.createElement("div");
       bottomRow.className = "chat-conv-bottom";
@@ -1214,7 +1305,10 @@
       ? ` • ⏱ ${(AUTO_DELETE_PRESETS.find((p) => p[0] === conv.autoDeleteSeconds) || [0, `${conv.autoDeleteSeconds}s`])[1]}`
       : "";
     if (isTyping) {
-      els.peerStatus.textContent = "typing...";
+      const dots = document.createElement("span");
+      dots.className = "chat-typing-dots";
+      dots.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
+      els.peerStatus.replaceChildren(document.createTextNode("typing"), dots);
       els.peerStatus.className = "chat-peer-status typing";
     } else if (isGroup) {
       const members = chatState.participantsByConv.get(conv.id);
@@ -1375,7 +1469,7 @@
     const playBtn = document.createElement("button");
     playBtn.type = "button";
     playBtn.className = "chat-audio-play";
-    playBtn.textContent = "▶";
+    playBtn.appendChild(CHAT_ICONS.play());
     playBtn.setAttribute("aria-label", "Play audio");
 
     const track = document.createElement("div");
@@ -1414,10 +1508,10 @@
       }
     });
 
-    audio.addEventListener("play", () => { playBtn.textContent = "⏸"; });
-    audio.addEventListener("pause", () => { playBtn.textContent = "▶"; });
+    audio.addEventListener("play", () => { playBtn.replaceChildren(CHAT_ICONS.pause()); });
+    audio.addEventListener("pause", () => { playBtn.replaceChildren(CHAT_ICONS.play()); });
     audio.addEventListener("ended", () => {
-      playBtn.textContent = "▶";
+      playBtn.replaceChildren(CHAT_ICONS.play());
       range.value = "0";
     });
     audio.addEventListener("timeupdate", () => {
@@ -1441,11 +1535,13 @@
       const canOpen = !outgoing && !att.viewedByPeer;
       const card = document.createElement("div");
       card.className = `chat-viewonce-card${canOpen ? "" : " expired"}`;
-      card.textContent = att.viewedByPeer
-        ? "👁 Opened view-once media"
+      const lblSpan = document.createElement("span");
+      lblSpan.textContent = att.viewedByPeer
+        ? "Opened view-once media"
         : outgoing
-          ? `👁 View-once ${msg.messageType === "VIDEO" ? "video" : "photo"} sent`
-          : "👁 Tap to view once";
+          ? `View-once ${msg.messageType === "VIDEO" ? "video" : "photo"} sent`
+          : "Tap to view once";
+      card.replaceChildren(CHAT_ICONS.eye(), lblSpan);
       if (canOpen) {
         card.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1471,8 +1567,9 @@
     if (msg.messageType === "VIDEO") {
       const card = document.createElement("div");
       card.className = "chat-video-card";
-      const icon = document.createElement("span");
-      icon.textContent = "🎬";
+      const iconBadge = document.createElement("span");
+      iconBadge.className = "chat-att-badge";
+      iconBadge.appendChild(CHAT_ICONS.film());
       const info = document.createElement("div");
       info.className = "chat-doc-info";
       const name = document.createElement("div");
@@ -1482,7 +1579,7 @@
       sub.className = "muted";
       sub.textContent = `Tap to play video • ${formatBytes(att.sizeBytes)}`;
       info.append(name, sub);
-      card.append(icon, info);
+      card.append(iconBadge, info);
       card.addEventListener("click", (e) => {
         e.stopPropagation();
         openVideoModal(att);
@@ -1496,15 +1593,21 @@
 
     const card = document.createElement("div");
     card.className = "chat-doc-card";
+    const left = document.createElement("div");
+    left.className = "chat-doc-left";
+    const docBadge = document.createElement("span");
+    docBadge.className = "chat-att-badge";
+    docBadge.appendChild(CHAT_ICONS.file());
     const info = document.createElement("div");
     info.className = "chat-doc-info";
     const name = document.createElement("div");
     name.className = "chat-doc-name";
-    name.textContent = `📄 ${att.fileName}`;
+    name.textContent = att.fileName;
     const meta = document.createElement("div");
     meta.className = "muted";
     meta.textContent = formatBytes(att.sizeBytes);
     info.append(name, meta);
+    left.append(docBadge, info);
 
     const dl = document.createElement("a");
     dl.className = "btn btn-secondary btn-sm";
@@ -1512,7 +1615,7 @@
     dl.download = att.fileName;
     dl.textContent = "Save";
     dl.addEventListener("click", (e) => e.stopPropagation());
-    card.append(info, dl);
+    card.append(left, dl);
     return card;
   }
 
@@ -1555,6 +1658,11 @@
         return;
       }
 
+      const msgKey = msg.clientMsgId || msg.id;
+      const isNewMsg = Boolean(msgKey && !chatState.animatedMsgIds.has(msgKey));
+      if (msgKey) chatState.animatedMsgIds.add(msgKey);
+      const shouldAnimateEnter = isNewMsg && index >= Math.max(0, list.length - 12);
+
       const outgoing = msg.senderId === chatState.peerId || (!isGroup && msg.senderRole === "GUEST");
       const next = list[index + 1];
       const sameNext = next && next.messageType !== "SYSTEM" && next.senderId === msg.senderId;
@@ -1578,7 +1686,7 @@
       if (msg.messageType === "STICKER" && !msg.isDeleted) {
         const stk = chatState.stickers.find((s) => s.id === msg.body);
         const card = document.createElement("div");
-        card.className = "chat-sticker-bubble";
+        card.className = `chat-sticker-bubble${shouldAnimateEnter ? " chat-bubble-enter" : ""}`;
         if (isGroup && !outgoing) {
           const sName = document.createElement("div");
           sName.className = "chat-sender-name";
@@ -1599,7 +1707,7 @@
         wrap.appendChild(card);
       } else {
         const bubble = document.createElement("div");
-        bubble.className = `chat-bubble ${outgoing ? "outgoing" : "incoming"}`;
+        bubble.className = `chat-bubble ${outgoing ? "outgoing" : "incoming"}${shouldAnimateEnter ? " chat-bubble-enter" : ""}`;
 
         if (isGroup && !outgoing && !msg.isDeleted) {
           const senderTag = document.createElement("div");
@@ -1766,11 +1874,14 @@
     els.menuReactions.replaceChildren(rxFrag);
 
     const actFrag = document.createDocumentFragment();
-    function addAction(label, onClick, isDanger = false) {
+    function addAction(iconFn, label, onClick, isDanger = false) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `chat-menu-item${isDanger ? " danger" : ""}`;
-      btn.textContent = label;
+      if (typeof iconFn === "function") btn.appendChild(iconFn());
+      const span = document.createElement("span");
+      span.textContent = label;
+      btn.appendChild(span);
       btn.addEventListener("click", () => {
         closeMessageMenu();
         onClick();
@@ -1779,21 +1890,21 @@
     }
 
     if (!msg.isDeleted) {
-      addAction("↩ Reply", () => startReply(msg));
-      if (canEdit) addAction("✏️ Edit", () => startEdit(msg));
+      addAction(CHAT_ICONS.reply, "Reply", () => startReply(msg));
+      if (canEdit) addAction(CHAT_ICONS.edit, "Edit", () => startEdit(msg));
       if (msg.body && msg.messageType !== "STICKER") {
-        addAction("📋 Copy text", async () => {
+        addAction(CHAT_ICONS.copy, "Copy text", async () => {
           const ok = await appBridge().copyTextSafe(msg.body);
           appBridge().showToast(ok ? "Copied" : "Copy unavailable", ok ? "success" : "error");
         });
       }
-      addAction(msg.isPinned ? "📌 Unpin message" : "📌 Pin message", () => togglePinMessage(msg.id, !msg.isPinned));
-      addAction("↪ Forward", () => openForwardModal([msg.id]));
-      addAction("☑ Select messages", () => toggleSelectMessage(msg.id));
+      addAction(CHAT_ICONS.pin, msg.isPinned ? "Unpin message" : "Pin message", () => togglePinMessage(msg.id, !msg.isPinned));
+      addAction(CHAT_ICONS.forward, "Forward", () => openForwardModal([msg.id]));
+      addAction(CHAT_ICONS.checkSquare, "Select messages", () => toggleSelectMessage(msg.id));
     }
-    addAction("🗑 Delete for me", () => deleteMessage(msg.id, "self"), true);
+    addAction(CHAT_ICONS.trash, "Delete for me", () => deleteMessage(msg.id, "self"), true);
     if (outgoing && !msg.isDeleted) {
-      addAction("🗑 Delete for everyone", () => deleteMessage(msg.id, "everyone"), true);
+      addAction(CHAT_ICONS.trash, "Delete for everyone", () => deleteMessage(msg.id, "everyone"), true);
     }
     els.menuActions.replaceChildren(actFrag);
     els.msgMenu.classList.remove("hidden");
@@ -1908,6 +2019,9 @@
     autoResizeComposer();
     updateSendButtonState();
     emitTyping(false);
+    if (!els.composerInput.disabled && document.activeElement !== els.composerInput) {
+      try { els.composerInput.focus({ preventScroll: true }); } catch (_) { els.composerInput.focus(); }
+    }
 
     const frame = {
       type: "send_message",
@@ -2286,20 +2400,23 @@
     const getTopic = () => (isGroup ? els.sendOptsTopic.value.trim().replace(/^#+/, "").slice(0, 32) : "");
     const frag = document.createDocumentFragment();
     const opts = [
-      ["🔕 Send silently", () => sendTextMessage({ isSilent: true, topicName: getTopic() })],
-      ["📶 Send when Host/Guest online", () => sendTextMessage({ sendWhenOnline: true, topicName: getTopic() })],
-      ["⏱ Schedule in 5 minutes", () => sendTextMessage({ scheduledForMs: Date.now() + 5 * 60000, topicName: getTopic() })],
-      ["⏱ Schedule in 15 minutes", () => sendTextMessage({ scheduledForMs: Date.now() + 15 * 60000, topicName: getTopic() })],
-      ["⏱ Schedule in 1 hour", () => sendTextMessage({ scheduledForMs: Date.now() + 60 * 60000, topicName: getTopic() })],
+      [CHAT_ICONS.bellOff, "Send silently", () => sendTextMessage({ isSilent: true, topicName: getTopic() })],
+      [CHAT_ICONS.wifi, "Send when Host/Guest online", () => sendTextMessage({ sendWhenOnline: true, topicName: getTopic() })],
+      [CHAT_ICONS.clock, "Schedule in 5 minutes", () => sendTextMessage({ scheduledForMs: Date.now() + 5 * 60000, topicName: getTopic() })],
+      [CHAT_ICONS.clock, "Schedule in 15 minutes", () => sendTextMessage({ scheduledForMs: Date.now() + 15 * 60000, topicName: getTopic() })],
+      [CHAT_ICONS.clock, "Schedule in 1 hour", () => sendTextMessage({ scheduledForMs: Date.now() + 60 * 60000, topicName: getTopic() })],
     ];
     if (isGroup) {
-      opts.unshift(["🏷 Send with #Topic now", () => sendTextMessage({ topicName: getTopic() })]);
+      opts.unshift([CHAT_ICONS.tag, "Send with #Topic now", () => sendTextMessage({ topicName: getTopic() })]);
     }
-    for (const [label, fn] of opts) {
+    for (const [iconFn, label, fn] of opts) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "chat-menu-item";
-      btn.textContent = label;
+      if (typeof iconFn === "function") btn.appendChild(iconFn());
+      const span = document.createElement("span");
+      span.textContent = label;
+      btn.appendChild(span);
       btn.addEventListener("click", () => {
         els.sendOptsModal.classList.add("hidden");
         fn();
@@ -2818,7 +2935,7 @@
       els.scrollLatestBtn.classList.toggle("hidden", dist < 140);
     });
     els.scrollLatestBtn.addEventListener("click", () => {
-      els.messagesScroll.scrollTop = els.messagesScroll.scrollHeight;
+      els.messagesScroll.scrollTo({ top: els.messagesScroll.scrollHeight, behavior: "smooth" });
       els.scrollLatestBtn.classList.add("hidden");
     });
 
@@ -2908,10 +3025,14 @@
     els.menuClose.addEventListener("click", closeMessageMenu);
     els.msgMenu.addEventListener("click", (e) => { if (e.target === els.msgMenu) closeMessageMenu(); });
     els.uploadCancel.addEventListener("click", () => { if (!chatState.uploadBusy) els.uploadModal.classList.add("hidden"); });
+    els.uploadModal.addEventListener("click", (e) => { if (e.target === els.uploadModal && !chatState.uploadBusy) els.uploadModal.classList.add("hidden"); });
     els.uploadConfirm.addEventListener("click", confirmUploadModal);
     els.sendOptsClose.addEventListener("click", () => els.sendOptsModal.classList.add("hidden"));
+    els.sendOptsModal.addEventListener("click", (e) => { if (e.target === els.sendOptsModal) els.sendOptsModal.classList.add("hidden"); });
     els.autoDeleteClose.addEventListener("click", () => els.autoDeleteModal.classList.add("hidden"));
+    els.autoDeleteModal.addEventListener("click", (e) => { if (e.target === els.autoDeleteModal) els.autoDeleteModal.classList.add("hidden"); });
     els.forwardClose.addEventListener("click", () => els.forwardModal.classList.add("hidden"));
+    els.forwardModal.addEventListener("click", (e) => { if (e.target === els.forwardModal) els.forwardModal.classList.add("hidden"); });
     els.mediaClose.addEventListener("click", closeMediaModal);
     els.mediaModal.addEventListener("click", (e) => { if (e.target === els.mediaModal) closeMediaModal(); });
     els.mediaPrev.addEventListener("click", () => {
@@ -2924,6 +3045,23 @@
       const img = els.mediaBody.querySelector("img");
       if (img) img.classList.toggle("zoomed");
     });
+
+    const keepComposerFocus = (e) => {
+      if (document.activeElement === els.composerInput) e.preventDefault();
+    };
+    els.sendBtn.addEventListener("mousedown", keepComposerFocus);
+    els.emojiBtn.addEventListener("mousedown", keepComposerFocus);
+    els.emojiGrid.addEventListener("mousedown", keepComposerFocus);
+    els.stickerGrid.addEventListener("mousedown", keepComposerFocus);
+
+    const headerPeerTrigger = () => {
+      const conv = getConvById(chatState.activeConvId);
+      if (isGroupConv(conv)) openGroupInfoModal();
+    };
+    if (els.peerAvatar) els.peerAvatar.addEventListener("click", headerPeerTrigger);
+    if (els.peerTitle && els.peerTitle.parentElement) {
+      els.peerTitle.parentElement.addEventListener("click", headerPeerTrigger);
+    }
 
     els.profileBtn.addEventListener("click", openProfileModal);
     els.profileCancel.addEventListener("click", closeProfileModal);
@@ -2961,6 +3099,39 @@
       saveGroupInfoEdits();
     });
     els.groupLeaveBtn.addEventListener("click", leaveActiveGroup);
+
+    document.addEventListener("keydown", (e) => {
+      if (!chatState.active) return;
+      if (!els.mediaModal.classList.contains("hidden")) {
+        if (e.key === "ArrowLeft" && chatState.galleryIndex > 0) {
+          chatState.galleryIndex -= 1;
+          renderGalleryItem();
+          return;
+        }
+        if (e.key === "ArrowRight" && chatState.galleryIndex < chatState.galleryList.length - 1) {
+          chatState.galleryIndex += 1;
+          renderGalleryItem();
+          return;
+        }
+      }
+      if (e.key !== "Escape") return;
+      if (!els.msgMenu.classList.contains("hidden")) { closeMessageMenu(); return; }
+      if (!els.mediaModal.classList.contains("hidden")) { closeMediaModal(); return; }
+      if (!els.uploadModal.classList.contains("hidden")) { if (!chatState.uploadBusy) els.uploadModal.classList.add("hidden"); return; }
+      if (!els.sendOptsModal.classList.contains("hidden")) { els.sendOptsModal.classList.add("hidden"); return; }
+      if (!els.autoDeleteModal.classList.contains("hidden")) { els.autoDeleteModal.classList.add("hidden"); return; }
+      if (!els.forwardModal.classList.contains("hidden")) { els.forwardModal.classList.add("hidden"); return; }
+      if (!els.profileModal.classList.contains("hidden")) { closeProfileModal(); return; }
+      if (!els.joinGroupModal.classList.contains("hidden")) { els.joinGroupModal.classList.add("hidden"); return; }
+      if (!els.groupModal.classList.contains("hidden")) { chatState.groupModalConvId = null; els.groupModal.classList.add("hidden"); return; }
+      if (!els.stickerTray.classList.contains("hidden")) { els.stickerTray.classList.add("hidden"); return; }
+      if (chatState.threadSearchOpen) {
+        chatState.threadSearchOpen = false;
+        els.threadSearchBar.classList.add("hidden");
+        els.threadSearchInput.value = "";
+        runThreadSearch("");
+      }
+    });
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && chatState.active && chatState.activeConvId) {

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Info
@@ -33,10 +35,10 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,10 +47,16 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,7 +133,7 @@ fun AboutScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MidnightBackground,
+                    containerColor = Color.Transparent,
                     titleContentColor = PrimaryText,
                     navigationIconContentColor = PrimaryText,
                 ),
@@ -135,6 +143,15 @@ fun AboutScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ElectricBlue.copy(alpha = 0.09f), Color.Transparent),
+                            center = Offset(size.width * 0.85f, 0f),
+                            radius = size.width * 0.8f,
+                        ),
+                    )
+                }
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -148,12 +165,22 @@ fun AboutScreen(
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         color = MidnightSurface,
                         border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier
+                                .drawBehind {
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(ElectricBlue.copy(alpha = 0.13f), Color.Transparent),
+                                            center = Offset(size.width * 0.12f, 0f),
+                                            radius = size.width * 0.72f,
+                                        ),
+                                    )
+                                }
+                                .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
@@ -166,9 +193,10 @@ fun AboutScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Surface(
-                                        modifier = Modifier.size(40.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = ElectricBlue.copy(alpha = 0.14f),
+                                        modifier = Modifier.size(42.dp),
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = ElectricBlue.copy(alpha = 0.15f),
+                                        border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.32f)),
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
@@ -194,8 +222,8 @@ fun AboutScreen(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = MidnightElevatedSurface,
-                                    border = BorderStroke(1.dp, BorderSlate),
+                                    color = ElectricBlue.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
                                 ) {
                                     Text(
                                         text = "v${BuildConfig.VERSION_NAME}",
@@ -223,10 +251,12 @@ fun AboutScreen(
                             title = "Local Embedded Server",
                             body = "When started, LocalShare runs an embedded HTTP server on your device's local network address and configured port (default 8080).",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Zero Client Installation",
                             body = "Other devices only need a browser. Scan the QR code or type the sharing URL to upload files, download shared items, download ZIP archives, preview media/text, or exchange text snippets.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Background Reliability",
                             body = "A foreground service notification keeps active transfers alive even when you switch apps or lock the screen.",
@@ -238,6 +268,7 @@ fun AboutScreen(
                     AboutSectionCard(
                         icon = Icons.Rounded.Wifi,
                         title = "How to Use Wi-Fi Mode",
+                        accent = SuccessGreen,
                     ) {
                         GuideStep(1, "Connect this phone and guest devices to the same Wi-Fi network or router.")
                         GuideStep(2, "Choose File Sharing or Chat Mode in Settings -> Interface Mode.")
@@ -256,18 +287,22 @@ fun AboutScreen(
                             title = "Internet & Network State",
                             body = "Required to host the local HTTP & WebSocket servers on your Wi-Fi interface and monitor IP changes.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Wi-Fi State",
                             body = "Used to detect active Wi-Fi connections and keep local Wi-Fi latency low during transfers and chat.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Foreground Service & Wake Lock",
                             body = "Keeps ongoing transfers and live chat sessions stable while LocalShare runs in the background.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Notifications (Android 13+)",
                             body = "Displays the persistent server status notification with a quick Stop control.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "System File Picker & Share Sheet",
                             body = "LocalShare only accesses files you explicitly pick or share into the app — it never requests broad storage permissions.",
@@ -279,15 +314,18 @@ fun AboutScreen(
                     AboutSectionCard(
                         icon = Icons.Rounded.Security,
                         title = "Privacy, Terms & Policy",
+                        accent = SuccessGreen,
                     ) {
                         GuideBullet(
                             title = "100% Local Data — No Cloud",
                             body = "LocalShare has no backend servers, no accounts, no ads, and no analytics tracking. All transfers and chat messages remain strictly inside your local Wi-Fi network.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Built-In Protection",
                             body = "Requests from public internet IPs are rejected, filenames and paths are sanitized against path traversal, and you can enable Session Tokens (random or custom), Upload Approval, and per-device Disconnect/Block controls.",
                         )
+                        HorizontalDivider(color = BorderSlate.copy(alpha = 0.55f))
                         GuideBullet(
                             title = "Terms of Use",
                             body = "You are responsible for the files and text you share and for enabling Session Token protection when operating on shared or untrusted Wi-Fi networks. Temporary staging files can be cleared anytime in Settings -> Storage.",
@@ -300,73 +338,56 @@ fun AboutScreen(
                         icon = Icons.Rounded.Description,
                         title = "Developer & Contact",
                     ) {
-                        ContactDetailRow(icon = Icons.Rounded.Person, label = "Developer", value = DeveloperContact.NAME)
-                        ContactDetailRow(icon = Icons.Rounded.Phone, label = "Phone / WhatsApp", value = DeveloperContact.PHONE_DISPLAY)
-                        ContactDetailRow(icon = Icons.Rounded.Email, label = "Email", value = DeveloperContact.EMAIL)
-                        ContactDetailRow(icon = Icons.Rounded.Language, label = "Website", value = DeveloperContact.CONTACT_URL)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MidnightElevatedSurface,
+                            border = BorderStroke(1.dp, BorderSlate),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                ContactDetailRow(icon = Icons.Rounded.Person, label = "Developer", value = DeveloperContact.NAME)
+                                HorizontalDivider(color = BorderSlate.copy(alpha = 0.5f))
+                                ContactDetailRow(icon = Icons.Rounded.Phone, label = "Phone / WhatsApp", value = DeveloperContact.PHONE_DISPLAY)
+                                HorizontalDivider(color = BorderSlate.copy(alpha = 0.5f))
+                                ContactDetailRow(icon = Icons.Rounded.Email, label = "Email", value = DeveloperContact.EMAIL)
+                                HorizontalDivider(color = BorderSlate.copy(alpha = 0.5f))
+                                ContactDetailRow(icon = Icons.Rounded.Language, label = "Website", value = DeveloperContact.CONTACT_URL)
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            OutlinedButton(
+                            AboutContactPill(
+                                label = "WhatsApp",
+                                icon = Icons.AutoMirrored.Rounded.Chat,
+                                accent = SuccessGreen,
                                 onClick = { openExternalUrl(context, DeveloperContact.WHATSAPP_URL) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f)),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Chat,
-                                    contentDescription = null,
-                                    tint = SuccessGreen,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("WhatsApp", color = PrimaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                            )
+                            AboutContactPill(
+                                label = "Email",
+                                icon = Icons.Rounded.Email,
+                                accent = ElectricBlue,
                                 onClick = { openContactEmail(context) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f)),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Email,
-                                    contentDescription = null,
-                                    tint = ElectricBlue,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Email", color = PrimaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
+                                modifier = Modifier.weight(1f),
+                            )
+                            AboutContactPill(
+                                label = "Web",
+                                icon = Icons.Rounded.Language,
+                                accent = ElectricBlue,
                                 onClick = { openExternalUrl(context, DeveloperContact.CONTACT_URL) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, BorderSlate),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Language,
-                                    contentDescription = null,
-                                    tint = ElectricBlue,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Web", color = PrimaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
+
+                item { Spacer(modifier = Modifier.height(8.dp)) }
             }
         }
     }
@@ -376,28 +397,38 @@ fun AboutScreen(
 private fun AboutSectionCard(
     icon: ImageVector,
     title: String,
+    accent: Color = ElectricBlue,
     content: @Composable () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MidnightSurface,
         border = BorderStroke(1.dp, BorderSlate),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = ElectricBlue,
-                    modifier = Modifier.size(20.dp),
-                )
+                Surface(
+                    modifier = Modifier.size(34.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
@@ -415,7 +446,7 @@ private fun GuideBullet(
     title: String,
     body: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
@@ -440,16 +471,16 @@ private fun GuideStep(
         verticalAlignment = Alignment.Top,
     ) {
         Surface(
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(26.dp),
             shape = RoundedCornerShape(8.dp),
-            color = ElectricBlue.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
+            color = SuccessGreen.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.35f)),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text(
                     text = "$step",
                     style = MaterialTheme.typography.labelSmall,
-                    color = ElectricBlue,
+                    color = SuccessGreen,
                 )
             }
         }
@@ -476,7 +507,7 @@ private fun ContactDetailRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = SecondaryText,
+            tint = ElectricBlue,
             modifier = Modifier.size(16.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
@@ -489,6 +520,46 @@ private fun ContactDetailRow(
                 text = value,
                 style = MaterialTheme.typography.bodyMedium,
                 color = PrimaryText,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutContactPill(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.36f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = PrimaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

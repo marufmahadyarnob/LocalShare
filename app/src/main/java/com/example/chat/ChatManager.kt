@@ -13,9 +13,12 @@ import com.example.chat.model.ConversationType
 import com.example.chat.model.ParticipantRole
 import com.example.chat.model.SenderRole
 import com.example.chat.storage.ChatMediaStorage
+import com.example.chat.transport.ChatPeerEndpoint
+import com.example.chat.transport.ChatPeerTransport
 import com.example.chat.ws.LocalChatWebSocketServer
 import com.example.domain.model.AppSettings
 import com.example.domain.model.InterfaceMode
+import com.example.p2p.P2pChatProtocol
 import com.example.security.SessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +42,7 @@ class ChatManager(
     private val sessionManager: SessionManager,
     private val settingsProvider: () -> AppSettings,
     private val notificationHelper: ChatNotificationHelper? = null,
+    private val excludedLocalGuestPeerId: String? = null,
 ) : LocalChatWebSocketServer.WebSocketEventsListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -47,14 +51,19 @@ class ChatManager(
     private var webSocketServer: LocalChatWebSocketServer? = null
 
     @Volatile
+    private var p2pHostTransport: ChatPeerTransport? = null
+
+    @Volatile
     private var isHostAppForeground: Boolean = false
 
-    val conversations: StateFlow<List<ChatConversation>> = repository.observeConversations()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList(),
-        )
+    val conversations: StateFlow<List<ChatConversation>> = repository.observeConversationsForViewer(
+        viewerPeerId = ChatIds.HOST_PEER_ID,
+        excludedLocalGuestPeerId = excludedLocalGuestPeerId,
+    ).stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList(),
+    )
 
     val preferences: StateFlow<ChatPreferences> = repository.observePreferences()
         .stateIn(
@@ -72,7 +81,14 @@ class ChatManager(
     private val _wsConnectedCount = MutableStateFlow(0)
     val wsConnectedCount: StateFlow<Int> = _wsConnectedCount.asStateFlow()
 
+    private val _p2pConnectedCount = MutableStateFlow(0)
+    val p2pConnectedCount: StateFlow<Int> = _p2pConnectedCount.asStateFlow()
+
     private val typingExpiryJobs = ConcurrentHashMap<String, Job>()
+
+    private fun allTransports(): List<ChatPeerTransport> {
+        return listOfNotNull(webSocketServer, p2pHostTransport)
+    }
 
     fun setHostAppForeground(foreground: Boolean) {
         isHostAppForeground = foreground
@@ -98,10 +114,27 @@ class ChatManager(
         _wsConnectedCount.value = server?.connectedCount ?: 0
         if (server == null) {
             _typingPeers.value = emptyMap()
+            if (p2pHostTransport == null) {
+                scope.launch {
+                    repository.markAllGuestsOffline()
+                }
+            }
+        }
+    }
+
+    fun attachP2pHostTransport(transport: ChatPeerTransport?) {
+        p2pHostTransport = transport
+        _p2pConnectedCount.value = transport?.activePeerIds()?.size ?: 0
+        if (transport == null && webSocketServer == null) {
+            _typingPeers.value = emptyMap()
             scope.launch {
                 repository.markAllGuestsOffline()
             }
         }
+    }
+
+    fun refreshP2pConnectedCount() {
+        _p2pConnectedCount.value = p2pHostTransport?.activePeerIds()?.size ?: 0
     }
 
     fun observeMessages(
@@ -369,13 +402,11 @@ class ChatManager(
     suspend fun deleteMessageForSelf(messageId: String, actorId: String): ChatMessage? {
         val updated = repository.deleteMessageForSelf(messageId, actorId) ?: return null
         if (actorId != ChatIds.HOST_PEER_ID) {
-            webSocketServer?.sendToPeer(
-                actorId,
-                JSONObject()
-                    .put("type", "message_hidden")
-                    .put("conversationId", updated.conversationId)
-                    .put("messageId", updated.id),
-            )
+            val payload = JSONObject()
+                .put("type", "message_hidden")
+                .put("conversationId", updated.conversationId)
+                .put("messageId", updated.id)
+            allTransports().forEach { it.sendToPeer(actorId, payload) }
         }
         return updated
     }
@@ -470,18 +501,17 @@ class ChatManager(
             hostName = hostName,
             memberPeerIds = memberPeerIds,
         )
-        val ws = webSocketServer
-        if (ws != null) {
+        val transports = allTransports()
+        if (transports.isNotEmpty()) {
             val participants = repository.getParticipants(result.conversation.id)
+            val pJson = participantsToJson(participants)
             for (member in participants) {
                 if (member.peerId == ChatIds.HOST_PEER_ID) continue
-                ws.sendToPeer(
-                    member.peerId,
-                    JSONObject()
-                        .put("type", "conversation_created")
-                        .put("conversation", conversationToJson(result.conversation, hostName = hostName, viewerPeerId = member.peerId))
-                        .put("participants", participantsToJson(participants)),
-                )
+                val payload = JSONObject()
+                    .put("type", "conversation_created")
+                    .put("conversation", conversationToJson(result.conversation, hostName = hostName, viewerPeerId = member.peerId))
+                    .put("participants", pJson)
+                transports.forEach { it.sendToPeer(member.peerId, payload) }
             }
             result.systemMessage?.let { sys ->
                 pushMessageNew(result.conversation.id, sys, excludeConnectionId = null)
@@ -499,13 +529,11 @@ class ChatManager(
         val result = repository.joinGroupByInviteCode(inviteCode, peerId, guestName, clientIp) ?: return null
         val hostName = effectiveHostName()
         val participants = repository.getParticipants(result.conversation.id)
-        webSocketServer?.sendToPeer(
-            peerId,
-            JSONObject()
-                .put("type", "conversation_created")
-                .put("conversation", conversationToJson(result.conversation, hostName = hostName, viewerPeerId = peerId))
-                .put("participants", participantsToJson(participants)),
-        )
+        val createdPayload = JSONObject()
+            .put("type", "conversation_created")
+            .put("conversation", conversationToJson(result.conversation, hostName = hostName, viewerPeerId = peerId))
+            .put("participants", participantsToJson(participants))
+        allTransports().forEach { it.sendToPeer(peerId, createdPayload) }
         pushGroupParticipantsUpdated(result.conversation, participants)
         result.systemMessage?.let { sys ->
             pushMessageNew(result.conversation.id, sys, excludeConnectionId = null)
@@ -517,18 +545,17 @@ class ChatManager(
         val hostName = effectiveHostName()
         val result = repository.addMembersToGroup(conversationId, peerIds, hostName) ?: return null
         val participants = repository.getParticipants(conversationId)
-        val ws = webSocketServer
-        if (ws != null) {
+        val transports = allTransports()
+        if (transports.isNotEmpty()) {
+            val pJson = participantsToJson(participants)
             for (rawId in peerIds) {
                 val pId = ChatIds.sanitizePeerId(rawId)
                 if (pId.isEmpty()) continue
-                ws.sendToPeer(
-                    pId,
-                    JSONObject()
-                        .put("type", "conversation_created")
-                        .put("conversation", conversationToJson(result.conversation, hostName = hostName, viewerPeerId = pId))
-                        .put("participants", participantsToJson(participants)),
-                )
+                val payload = JSONObject()
+                    .put("type", "conversation_created")
+                    .put("conversation", conversationToJson(result.conversation, hostName = hostName, viewerPeerId = pId))
+                    .put("participants", pJson)
+                transports.forEach { it.sendToPeer(pId, payload) }
             }
             pushGroupParticipantsUpdated(result.conversation, participants)
             result.systemMessage?.let { sys ->
@@ -622,14 +649,12 @@ class ChatManager(
             leftVoluntarily = isSelfLeave,
         ) ?: return null
 
-        webSocketServer?.sendToPeer(
-            targetPeerId,
-            JSONObject()
-                .put("type", "group_removed")
-                .put("conversationId", conversationId)
-                .put("left", isSelfLeave)
-                .put("blocked", blockRejoin && !isSelfLeave),
-        )
+        val removedPayload = JSONObject()
+            .put("type", "group_removed")
+            .put("conversationId", conversationId)
+            .put("left", isSelfLeave)
+            .put("blocked", blockRejoin && !isSelfLeave)
+        allTransports().forEach { it.sendToPeer(targetPeerId, removedPayload) }
         val participants = repository.getParticipants(conversationId)
         pushGroupParticipantsUpdated(result.conversation, participants)
         result.systemMessage?.let { sys ->
@@ -702,7 +727,7 @@ class ChatManager(
     }
 
     fun onHostTyping(conversationId: String, isTyping: Boolean) {
-        val hostName = settingsProvider().deviceName.ifBlank { "Host" }
+        val hostName = effectiveHostName()
         scope.launch {
             val payload = JSONObject()
                 .put("type", "typing")
@@ -715,17 +740,16 @@ class ChatManager(
     }
 
     fun onInterfaceModeChanged(mode: InterfaceMode) {
-        val ws = webSocketServer ?: return
-        ws.broadcast(
-            JSONObject()
-                .put("type", "mode_changed")
-                .put("interfaceMode", mode.name),
-        )
+        val payload = JSONObject()
+            .put("type", "mode_changed")
+            .put("interfaceMode", mode.name)
+        allTransports().forEach { it.broadcast(payload) }
     }
 
     fun onDeviceDisconnectedOrBlocked(clientIp: String) {
-        webSocketServer?.disconnectIp(clientIp, "Session ended by host")
+        allTransports().forEach { it.disconnectIp(clientIp, "Session ended by host") }
         _wsConnectedCount.value = webSocketServer?.connectedCount ?: 0
+        refreshP2pConnectedCount()
     }
 
     suspend fun togglePinConversation(conversationId: String): ChatConversation? {
@@ -816,19 +840,36 @@ class ChatManager(
 
     override fun onClientDisconnected(connection: LocalChatWebSocketServer.ClientConnection) {
         _wsConnectedCount.value = webSocketServer?.connectedCount ?: 0
-        val peerId = connection.peerId ?: return
-        val stillConnected = webSocketServer?.activePeerIds()?.contains(peerId) == true
+        onEndpointDisconnected(connection)
+    }
+
+    fun onExternalEndpointConnected(endpoint: ChatPeerEndpoint) {
+        refreshP2pConnectedCount()
+        val authPeerId = endpoint.authenticatedPeerId ?: endpoint.peerId ?: return
+        val name = endpoint.displayName ?: "Guest (${endpoint.clientIp})"
+        scope.launch {
+            registerOrResolveGuestSession(authPeerId, name, endpoint.clientIp)
+        }
+    }
+
+    fun onExternalEndpointDisconnected(endpoint: ChatPeerEndpoint) {
+        refreshP2pConnectedCount()
+        onEndpointDisconnected(endpoint)
+    }
+
+    private fun onEndpointDisconnected(endpoint: ChatPeerEndpoint) {
+        val peerId = endpoint.authenticatedPeerId ?: endpoint.peerId ?: return
+        val stillConnected = allTransports().any { peerId in it.activePeerIds() }
         if (!stillConnected) {
             scope.launch {
                 val now = System.currentTimeMillis()
-                repository.markPeerPresence(peerId, isOnline = false, clientIp = connection.clientIp, nowMs = now)
-                webSocketServer?.broadcast(
-                    JSONObject()
-                        .put("type", "presence_update")
-                        .put("peerId", peerId)
-                        .put("isOnline", false)
-                        .put("lastActiveAtMs", now),
-                )
+                repository.markPeerPresence(peerId, isOnline = false, clientIp = endpoint.clientIp, nowMs = now)
+                val notice = JSONObject()
+                    .put("type", "presence_update")
+                    .put("peerId", peerId)
+                    .put("isOnline", false)
+                    .put("lastActiveAtMs", now)
+                allTransports().forEach { it.broadcast(notice) }
             }
         }
     }
@@ -839,11 +880,19 @@ class ChatManager(
             connection.sendJson(JSONObject().put("type", "error").put("message", "Invalid JSON payload"))
             return
         }
+        processIncomingFrame(connection, json)
+    }
+
+    fun handleExternalEndpointFrame(endpoint: ChatPeerEndpoint, json: JSONObject) {
+        processIncomingFrame(endpoint, json)
+    }
+
+    private fun processIncomingFrame(endpoint: ChatPeerEndpoint, json: JSONObject) {
         val type = json.optString("type").trim()
         scope.launch {
             when (type) {
                 "ping" -> {
-                    connection.sendJson(
+                    endpoint.sendJson(
                         JSONObject()
                             .put("type", "pong")
                             .put("ts", json.optLong("ts", 0L))
@@ -851,19 +900,46 @@ class ChatManager(
                     )
                 }
 
-                "hello" -> handleHello(connection, json)
-                "send_message" -> handleGuestSendMessage(connection, json)
-                "edit_message" -> handleEditMessage(connection, json)
-                "delete_message" -> handleDeleteMessage(connection, json)
-                "toggle_reaction" -> handleToggleReaction(connection, json)
-                "pin_message" -> handlePinMessage(connection, json)
-                "forward_messages" -> handleForwardMessages(connection, json)
-                "set_auto_delete" -> handleSetAutoDelete(connection, json)
-                "ack_delivered" -> handleAckDelivered(connection, json)
-                "ack_read" -> handleAckRead(connection, json)
-                "typing" -> handleGuestTyping(connection, json)
-                "update_profile" -> handleUpdateProfile(connection, json)
-                else -> connection.sendJson(
+                "hello" -> handleHello(endpoint, json)
+                P2pChatProtocol.TYPE_CHAT_SYNC_REQ -> handleChatSyncReq(endpoint, json)
+                "send_message" -> handleGuestSendMessage(endpoint, json)
+                "edit_message" -> handleEditMessage(endpoint, json)
+                "delete_message" -> handleDeleteMessage(endpoint, json)
+                "toggle_reaction" -> handleToggleReaction(endpoint, json)
+                "pin_message" -> handlePinMessage(endpoint, json)
+                "forward_messages" -> handleForwardMessages(endpoint, json)
+                "set_auto_delete" -> handleSetAutoDelete(endpoint, json)
+                "ack_delivered" -> handleAckDelivered(endpoint, json)
+                "ack_read" -> handleAckRead(endpoint, json)
+                "typing" -> handleGuestTyping(endpoint, json)
+                "update_profile" -> handleUpdateProfile(endpoint, json)
+                "attachment_viewed" -> {
+                    val peerId = endpoint.authenticatedPeerId ?: endpoint.peerId ?: return@launch
+                    val attId = json.optString("attachmentId").trim()
+                    if (attId.isNotEmpty()) {
+                        markAttachmentViewOnceViewed(attId, peerId)
+                    }
+                }
+                "join_group" -> {
+                    val peerId = endpoint.authenticatedPeerId ?: endpoint.peerId ?: return@launch
+                    val inviteCode = json.optString("inviteCode").trim()
+                    if (inviteCode.isNotEmpty()) {
+                        val joined = joinGroupByInviteCode(
+                            inviteCode = inviteCode,
+                            peerId = peerId,
+                            guestName = endpoint.displayName ?: "Guest",
+                            clientIp = endpoint.clientIp,
+                        )
+                        endpoint.sendJson(
+                            JSONObject()
+                                .put("type", "join_group_result")
+                                .put("ok", joined != null)
+                                .put("conversationId", joined?.id ?: "")
+                                .put("inviteCode", inviteCode),
+                        )
+                    }
+                }
+                else -> endpoint.sendJson(
                     JSONObject().put("type", "error").put("message", "Unsupported frame type: $type"),
                 )
             }
@@ -871,20 +947,24 @@ class ChatManager(
     }
 
     private suspend fun handleHello(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
         val settings = settingsProvider()
-        val peerId = ChatIds.sanitizePeerId(json.optString("guestId")).ifBlank {
+        val lockedPeerId = connection.authenticatedPeerId?.let { ChatIds.sanitizePeerId(it) }?.takeIf { it.isNotEmpty() }
+        val peerId = lockedPeerId ?: ChatIds.sanitizePeerId(json.optString("guestId")).ifBlank {
             "g_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         }
-        val fallbackName = sessionManager.activeSessions.value
-            .firstOrNull { it.clientIp == connection.clientIp }
-            ?.displayName
+        val fallbackName = connection.displayName?.takeIf { it.isNotBlank() }
+            ?: sessionManager.activeSessions.value
+                .firstOrNull { it.clientIp == connection.clientIp }
+                ?.displayName
             ?: "Guest (${connection.clientIp})"
         val guestName = ChatIds.sanitizeGuestName(json.optString("guestName"), fallback = fallbackName)
 
-        connection.peerId = peerId
+        if (lockedPeerId == null) {
+            connection.peerId = peerId
+        }
         connection.displayName = guestName
 
         val hostName = effectiveHostName()
@@ -894,7 +974,7 @@ class ChatManager(
             clientIp = connection.clientIp,
             hostName = hostName,
         )
-        val guestConversations = repository.getConversationsForGuest(peerId)
+        val guestConversations = repository.getConversationsForGuest(peerId, hostIsOnline = true)
 
         connection.sendJson(
             JSONObject()
@@ -910,15 +990,15 @@ class ChatManager(
                 }),
         )
 
-        webSocketServer?.broadcast(
-            JSONObject()
-                .put("type", "presence_update")
-                .put("peerId", peerId)
-                .put("guestName", guestName)
-                .put("isOnline", true)
-                .put("lastActiveAtMs", System.currentTimeMillis()),
-            excludeConnectionId = connection.connectionId,
-        )
+        val presencePayload = JSONObject()
+            .put("type", "presence_update")
+            .put("peerId", peerId)
+            .put("guestName", guestName)
+            .put("isOnline", true)
+            .put("lastActiveAtMs", System.currentTimeMillis())
+        allTransports().forEach { transport ->
+            transport.broadcast(presencePayload, excludeConnectionId = connection.connectionId)
+        }
 
         // Dispatch any Host messages queued as "send when online"
         val now = System.currentTimeMillis()
@@ -934,17 +1014,85 @@ class ChatManager(
         }
     }
 
-    private suspend fun handleGuestSendMessage(
-        connection: LocalChatWebSocketServer.ClientConnection,
+    private suspend fun handleChatSyncReq(
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: run {
+        val peerId = (connection.authenticatedPeerId ?: connection.peerId)
+            ?.let { ChatIds.sanitizePeerId(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: run {
+                connection.sendJson(JSONObject().put("type", "error").put("message", "Send hello first"))
+                return
+            }
+
+        val hostName = effectiveHostName()
+        val guestConversations = repository.getConversationsForGuest(peerId, hostIsOnline = true)
+        val sinceObj = json.optJSONObject("sinceByConversation")
+        val limitPerConv = json.optInt("limitPerConversation", 200).coerceIn(10, 500)
+
+        val conversationsArr = JSONArray()
+        val participantsObj = JSONObject()
+        val allMessages = mutableListOf<JSONObject>()
+
+        for (conv in guestConversations) {
+            if (!repository.canPeerAccessConversation(conv.id, peerId)) continue
+            conversationsArr.put(conversationToJson(conv, hostName = hostName, viewerPeerId = peerId))
+            val parts = repository.getParticipants(conv.id)
+            participantsObj.put(conv.id, participantsToJson(parts))
+            val sinceMs = sinceObj?.optLong(conv.id, 0L)?.coerceAtLeast(0L) ?: 0L
+            val deltaMsgs = repository.getMessagesAfterForPeer(
+                conversationId = conv.id,
+                afterCreatedAtMs = sinceMs,
+                viewerPeerId = peerId,
+                limit = limitPerConv,
+            )
+            deltaMsgs.forEach { msg -> allMessages.add(messageToJson(msg)) }
+        }
+
+        val chunks = if (allMessages.isEmpty()) {
+            listOf(emptyList<JSONObject>())
+        } else {
+            allMessages.chunked(P2pChatProtocol.MAX_SYNC_BATCH_MESSAGES)
+        }
+        chunks.forEachIndexed { idx, batch ->
+            val msgArr = JSONArray()
+            batch.forEach { msgArr.put(it) }
+            val resp = P2pChatProtocol.buildSyncResponseChunk(
+                conversations = if (idx == 0) conversationsArr else JSONArray(),
+                participantsByConversation = if (idx == 0) participantsObj else JSONObject(),
+                messages = msgArr,
+                hostName = hostName,
+                isFinal = idx == chunks.lastIndex,
+                batchIndex = idx,
+            )
+            connection.sendJson(resp)
+        }
+    }
+
+    private suspend fun handleGuestSendMessage(
+        connection: ChatPeerEndpoint,
+        json: JSONObject,
+    ) {
+        val peerId = (connection.authenticatedPeerId ?: connection.peerId) ?: run {
             connection.sendJson(JSONObject().put("type", "error").put("message", "Send hello first"))
             return
         }
         val convId = json.optString("conversationId").trim().ifBlank { ChatIds.directConversationId(peerId) }
         if (!repository.canPeerAccessConversation(convId, peerId)) {
-            connection.sendJson(JSONObject().put("type", "error").put("message", "Unauthorized conversation"))
+            val clientMsgId = json.optString("clientMsgId").trim()
+            if (clientMsgId.isNotEmpty()) {
+                connection.sendJson(
+                    JSONObject()
+                        .put("type", "message_ack")
+                        .put("conversationId", convId)
+                        .put("clientMsgId", clientMsgId)
+                        .put("status", "FAILED")
+                        .put("error", "Unauthorized conversation"),
+                )
+            } else {
+                connection.sendJson(JSONObject().put("type", "error").put("message", "Unauthorized conversation"))
+            }
             return
         }
 
@@ -953,6 +1101,7 @@ class ChatManager(
             connection.sendJson(
                 JSONObject()
                     .put("type", "message_ack")
+                    .put("conversationId", convId)
                     .put("clientMsgId", clientMsgId)
                     .put("status", "FAILED")
                     .put("error", "You are muted in this group"),
@@ -990,6 +1139,7 @@ class ChatManager(
             connection.sendJson(
                 JSONObject()
                     .put("type", "message_ack")
+                    .put("conversationId", convId)
                     .put("clientMsgId", clientMsgId)
                     .put("status", "FAILED")
                     .put("error", "Message cannot be empty or over limit"),
@@ -1019,10 +1169,10 @@ class ChatManager(
     }
 
     private suspend fun handleEditMessage(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val messageId = json.optString("messageId").trim()
         val body = json.optString("body")
         if (messageId.isBlank()) return
@@ -1032,10 +1182,10 @@ class ChatManager(
     }
 
     private suspend fun handleDeleteMessage(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val messageId = json.optString("messageId").trim()
         val mode = json.optString("mode", "self").lowercase()
         if (messageId.isBlank()) return
@@ -1049,10 +1199,10 @@ class ChatManager(
     }
 
     private suspend fun handleToggleReaction(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val messageId = json.optString("messageId").trim()
         val emoji = json.optString("emoji").trim()
         if (messageId.isBlank() || emoji.isBlank()) return
@@ -1062,10 +1212,10 @@ class ChatManager(
     }
 
     private suspend fun handlePinMessage(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val messageId = json.optString("messageId").trim()
         if (messageId.isBlank()) return
         val existing = repository.getMessageById(messageId) ?: return
@@ -1075,10 +1225,10 @@ class ChatManager(
     }
 
     private suspend fun handleForwardMessages(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val targetConvId = json.optString("targetConversationId").trim()
         if (targetConvId.isBlank() || !repository.canPeerAccessConversation(targetConvId, peerId)) return
         if (repository.isPeerMutedInConversation(targetConvId, peerId)) return
@@ -1105,10 +1255,10 @@ class ChatManager(
     }
 
     private suspend fun handleSetAutoDelete(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val convId = json.optString("conversationId").trim()
         if (convId.isBlank() || !repository.canPeerAccessConversation(convId, peerId)) return
         val seconds = json.optInt("autoDeleteSeconds", 0).coerceAtLeast(0)
@@ -1116,10 +1266,10 @@ class ChatManager(
     }
 
     private suspend fun handleAckDelivered(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val convId = json.optString("conversationId").trim()
         if (convId.isBlank() || !repository.canPeerAccessConversation(convId, peerId)) return
         val arr = json.optJSONArray("messageIds") ?: return
@@ -1147,10 +1297,10 @@ class ChatManager(
     }
 
     private suspend fun handleAckRead(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val convId = json.optString("conversationId").trim()
         if (convId.isBlank() || !repository.canPeerAccessConversation(convId, peerId)) return
         val upToMs = json.optLong("upToCreatedAtMs", System.currentTimeMillis())
@@ -1158,10 +1308,10 @@ class ChatManager(
     }
 
     private suspend fun handleGuestTyping(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val convId = json.optString("conversationId").trim()
         if (convId.isBlank() || !repository.canPeerAccessConversation(convId, peerId)) return
         val isTyping = json.optBoolean("isTyping", false)
@@ -1191,10 +1341,10 @@ class ChatManager(
     }
 
     private suspend fun handleUpdateProfile(
-        connection: LocalChatWebSocketServer.ClientConnection,
+        connection: ChatPeerEndpoint,
         json: JSONObject,
     ) {
-        val peerId = connection.peerId ?: return
+        val peerId = connection.authenticatedPeerId ?: connection.peerId ?: return
         val guestName = ChatIds.sanitizeGuestName(json.optString("guestName"), fallback = connection.displayName ?: "Guest")
         connection.displayName = guestName
         val updated = repository.updateGuestProfile(peerId, guestName)
@@ -1224,26 +1374,26 @@ class ChatManager(
         payload: JSONObject,
         excludeConnectionId: String?,
     ) {
-        val ws = webSocketServer ?: return
+        val transports = allTransports()
+        if (transports.isEmpty()) return
         val peerIds = repository.getConversationPeerIds(conversationId)
         for (peerId in peerIds) {
             if (peerId == ChatIds.HOST_PEER_ID) continue
-            ws.sendToPeer(peerId, payload, excludeConnectionId = excludeConnectionId)
+            transports.forEach { it.sendToPeer(peerId, payload, excludeConnectionId = excludeConnectionId) }
         }
     }
 
     private suspend fun pushConversationUpdated(conv: ChatConversation) {
-        val ws = webSocketServer ?: return
+        val transports = allTransports()
+        if (transports.isEmpty()) return
         val hostName = effectiveHostName()
         val peerIds = repository.getConversationPeerIds(conv.id)
         for (peerId in peerIds) {
             if (peerId == ChatIds.HOST_PEER_ID) continue
-            ws.sendToPeer(
-                peerId,
-                JSONObject()
-                    .put("type", "conversation_updated")
-                    .put("conversation", conversationToJson(conv, hostName = hostName, viewerPeerId = peerId)),
-            )
+            val payload = JSONObject()
+                .put("type", "conversation_updated")
+                .put("conversation", conversationToJson(conv, hostName = hostName, viewerPeerId = peerId))
+            transports.forEach { it.sendToPeer(peerId, payload) }
         }
     }
 
@@ -1251,19 +1401,18 @@ class ChatManager(
         conv: ChatConversation,
         participants: List<ChatParticipant>,
     ) {
-        val ws = webSocketServer ?: return
+        val transports = allTransports()
+        if (transports.isEmpty()) return
         val hostName = effectiveHostName()
         val pJson = participantsToJson(participants)
         for (p in participants) {
             if (p.peerId == ChatIds.HOST_PEER_ID || p.isBlocked) continue
-            ws.sendToPeer(
-                p.peerId,
-                JSONObject()
-                    .put("type", "group_participants_updated")
-                    .put("conversationId", conv.id)
-                    .put("conversation", conversationToJson(conv, hostName = hostName, viewerPeerId = p.peerId))
-                    .put("participants", pJson),
-            )
+            val payload = JSONObject()
+                .put("type", "group_participants_updated")
+                .put("conversationId", conv.id)
+                .put("conversation", conversationToJson(conv, hostName = hostName, viewerPeerId = p.peerId))
+                .put("participants", pJson)
+            transports.forEach { it.sendToPeer(p.peerId, payload) }
         }
     }
 

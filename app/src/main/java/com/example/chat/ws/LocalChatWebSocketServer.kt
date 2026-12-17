@@ -1,5 +1,7 @@
 package com.example.chat.ws
 
+import com.example.chat.transport.ChatPeerEndpoint
+import com.example.chat.transport.ChatPeerTransport
 import com.example.domain.model.AppSettings
 import com.example.security.SecurityValidator
 import com.example.security.SessionManager
@@ -28,7 +30,7 @@ class LocalChatWebSocketServer(
     private val sessionManager: SessionManager,
     private val settingsProvider: () -> AppSettings,
     private val listener: WebSocketEventsListener,
-) {
+) : ChatPeerTransport {
     interface WebSocketEventsListener {
         fun onClientConnected(connection: ClientConnection)
         fun onClientTextFrame(connection: ClientConnection, text: String)
@@ -36,18 +38,18 @@ class LocalChatWebSocketServer(
     }
 
     class ClientConnection internal constructor(
-        val connectionId: String,
-        val clientIp: String,
+        override val connectionId: String,
+        override val clientIp: String,
         val sessionToken: String,
         val userAgent: String?,
         private val socket: Socket,
         private val output: BufferedOutputStream,
-    ) {
+    ) : ChatPeerEndpoint {
         @Volatile
-        var peerId: String? = null
+        override var peerId: String? = null
 
         @Volatile
-        var displayName: String? = null
+        override var displayName: String? = null
 
         @Volatile
         var lastActivityMs: Long = System.currentTimeMillis()
@@ -58,8 +60,8 @@ class LocalChatWebSocketServer(
         val isOpen: Boolean
             get() = !closed.get() && !socket.isClosed
 
-        fun sendJson(json: JSONObject): Boolean {
-            return sendText(json.toString())
+        override fun sendJson(payload: JSONObject): Boolean {
+            return sendText(payload.toString())
         }
 
         fun sendText(text: String): Boolean {
@@ -211,7 +213,7 @@ class LocalChatWebSocketServer(
         frameRateLimiter.clear()
     }
 
-    fun disconnectIp(rawIp: String, reason: String = "Disconnected by host") {
+    override fun disconnectIp(rawIp: String, reason: String) {
         val cleanTarget = normalizeIp(rawIp)
         val kickedNotice = JSONObject()
             .put("type", "kicked_or_blocked")
@@ -224,10 +226,10 @@ class LocalChatWebSocketServer(
         }
     }
 
-    fun sendToPeer(
+    override fun sendToPeer(
         peerId: String,
         payload: JSONObject,
-        excludeConnectionId: String? = null,
+        excludeConnectionId: String?,
     ): Int {
         val serialized = payload.toString()
         var sent = 0
@@ -241,7 +243,7 @@ class LocalChatWebSocketServer(
         return sent
     }
 
-    fun broadcast(payload: JSONObject, excludeConnectionId: String? = null) {
+    override fun broadcast(payload: JSONObject, excludeConnectionId: String?) {
         val serialized = payload.toString()
         for (conn in connections.values) {
             if (conn.connectionId != excludeConnectionId && conn.isOpen) {
@@ -250,7 +252,7 @@ class LocalChatWebSocketServer(
         }
     }
 
-    fun activePeerIds(): Set<String> {
+    override fun activePeerIds(): Set<String> {
         return connections.values.mapNotNull { it.peerId }.toSet()
     }
 

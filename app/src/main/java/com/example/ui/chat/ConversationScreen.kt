@@ -111,6 +111,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.chat.model.ChatAttachment
 import com.example.chat.model.ChatConversation
+import com.example.chat.model.ChatIds
 import com.example.chat.model.ChatMessage
 import com.example.chat.model.ChatMessageType
 import com.example.chat.model.ChatParticipant
@@ -118,7 +119,7 @@ import com.example.chat.model.ChatPreferences
 import com.example.chat.model.ChatStickers
 import com.example.chat.model.ConversationType
 import com.example.chat.model.ParticipantRole
-import com.example.chat.model.SenderRole
+import com.example.p2p.P2pTransferItem
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ErrorRed
@@ -143,6 +144,14 @@ fun ConversationScreen(
     typingPeerName: String?,
     showBackButton: Boolean,
     chatPreferences: ChatPreferences = ChatPreferences(),
+    viewerPeerId: String = ChatIds.HOST_PEER_ID,
+    isHotspotMode: Boolean = false,
+    isHotspotGuest: Boolean = false,
+    offlineBannerText: String? = null,
+    attachmentTransfers: Map<String, P2pTransferItem> = emptyMap(),
+    onCancelAttachmentTransfer: (String) -> Unit = {},
+    onRetryAttachmentDownload: (ChatAttachment) -> Unit = {},
+    onRetryFailedMessage: (ChatMessage) -> Unit = {},
     observeMessages: (String, Int) -> Flow<List<ChatMessage>>,
     observeParticipants: (String) -> Flow<List<ChatParticipant>> = { flowOf(emptyList()) },
     loadKnownGuestPeers: suspend () -> List<ChatParticipant> = { emptyList() },
@@ -556,7 +565,7 @@ fun ConversationScreen(
                                         }
                                         conversation.isOnline -> "online$autoDelTag"
                                         conversation.lastActiveAtMs > 0L -> "last seen ${formatConversationListTime(conversation.lastActiveAtMs)}$autoDelTag"
-                                        else -> "${conversation.peerIp ?: "Browser Guest"}$autoDelTag"
+                                        else -> "${conversation.peerIp ?: if (isHotspotMode) "Hotspot Peer" else "Browser Guest"}$autoDelTag"
                                     }
                                     val subColor = when {
                                         typingPeerName != null -> ElectricBlue
@@ -917,6 +926,7 @@ fun ConversationScreen(
                                 replyTarget = null
                             },
                             isEmojiTrayOpen = emojiTrayOpen,
+                            showSendOptions = !isHotspotGuest,
                             focusRequester = composerFocusRequester,
                             onInputFocusChanged = { focused ->
                                 if (focused && emojiTrayOpen) emojiTrayOpen = false
@@ -927,154 +937,217 @@ fun ConversationScreen(
             }
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(chatWallpaperBrush(chatPreferences.wallpaper))
                 .padding(innerPadding),
         ) {
-            if (visibleMessages.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
+            AnimatedVisibility(visible = !offlineBannerText.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("conversation_offline_banner"),
+                    color = WarningAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(0.5.dp, WarningAmber.copy(alpha = 0.45f)),
                 ) {
-                    Surface(
-                        modifier = Modifier.padding(24.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MidnightSurface,
-                        border = BorderStroke(1.dp, BorderSlate),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ChatAvatar(
-                                title = conversation.effectiveTitle,
-                                colorIndex = conversation.avatarColorIndex,
-                                isOnline = conversation.isOnline,
-                                size = 56.dp,
-                                avatarEmoji = conversation.avatarEmoji,
-                                isGroup = isGroup,
-                            )
-                            Text(
-                                text = conversation.effectiveTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = PrimaryText,
-                            )
-                            Text(
-                                text = if (isGroup && !conversation.inviteCode.isNullOrBlank()) {
-                                    "Share invite code ${conversation.inviteCode} so Wi-Fi Guests can join this group."
-                                } else {
-                                    "Send a message, photo, video, voice note, or file over Wi-Fi."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SecondaryText,
-                            )
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (hasOlder) {
-                        item(key = "load_older_header") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                OutlinedButton(
-                                    onClick = { messageLimit += 50 },
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, BorderSlate),
-                                ) {
-                                    Text("Load older messages", color = ElectricBlue)
-                                }
-                            }
-                        }
-                    }
-
-                    itemsIndexed(visibleMessages, key = { _, msg -> msg.id }) { index, msg ->
-                        val prev = visibleMessages.getOrNull(index - 1)
-                        val showDateHeader = prev == null || !isSameCalendarDay(prev.createdAtMs, msg.createdAtMs)
-                        val next = visibleMessages.getOrNull(index + 1)
-                        val sameSenderAsNext = next != null &&
-                            next.senderId == msg.senderId &&
-                            next.messageType != ChatMessageType.SYSTEM &&
-                            msg.messageType != ChatMessageType.SYSTEM
-
-                        if (showDateHeader) {
-                            DateSeparatorChip(timestampMs = msg.createdAtMs)
-                        }
-
-                        MessageBubbleRow(
-                            message = msg,
-                            isGroupedWithNext = sameSenderAsNext,
-                            isHighlighted = highlightedMessageId == msg.id,
-                            isSelected = msg.id in selectedIds,
-                            selectionMode = selectionMode,
-                            searchHighlight = if (searchOpen) searchQuery else "",
-                            showSenderName = isGroup,
-                            chatPreferences = chatPreferences,
-                            onTapTopic = { topic -> if (isGroup) selectedTopic = topic },
-                            onQuickReply = {
-                                editingTarget = null
-                                replyTarget = msg
-                                emojiTrayOpen = false
-                                composerFocusRequester.requestFocus()
-                                keyboardController?.show()
-                            },
-                            onToggleSelect = {
-                                selectedIds = if (msg.id in selectedIds) selectedIds - msg.id else selectedIds + msg.id
-                            },
-                            onOpenActions = { actionTargetMessage = msg },
-                            onJumpToReply = { replyId -> jumpToMessage(replyId) },
-                            onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
-                            onOpenPhoto = { att -> galleryAttachment = att },
-                            onOpenVideo = { att -> videoAttachment = att },
-                            onOpenViewOnce = { att -> viewOnceAttachment = att },
-                            onOpenDocument = { att -> onOpenOwnedMedia(att.localFilePath, att.mimeType, att.fileName) },
-                            onSaveAttachment = { att ->
-                                pendingSaveAttachment = att
-                                saveFileLauncher.launch(att.fileName)
-                            },
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = WarningAmber,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = offlineBannerText.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryText,
                         )
                     }
                 }
             }
-
-            AnimatedVisibility(
-                visible = showScrollToBottom,
-                enter = scaleIn(spring(stiffness = Spring.StiffnessMedium)) + fadeIn(),
-                exit = scaleOut(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(),
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 12.dp),
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-                Surface(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape),
-                    shape = CircleShape,
-                    color = MidnightElevatedSurface,
-                    border = BorderStroke(1.dp, BorderSlate),
-                    shadowElevation = 4.dp,
-                    onClick = {
-                        coroutineScope.launch {
-                            if (visibleMessages.isNotEmpty()) {
-                                listState.animateScrollToItem(visibleMessages.size - 1)
+                if (visibleMessages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            modifier = Modifier.padding(24.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MidnightSurface,
+                            border = BorderStroke(1.dp, BorderSlate),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ChatAvatar(
+                                    title = conversation.effectiveTitle,
+                                    colorIndex = conversation.avatarColorIndex,
+                                    isOnline = conversation.isOnline,
+                                    size = 56.dp,
+                                    avatarEmoji = conversation.avatarEmoji,
+                                    isGroup = isGroup,
+                                )
+                                Text(
+                                    text = conversation.effectiveTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = PrimaryText,
+                                )
+                                Text(
+                                    text = if (isGroup && !conversation.inviteCode.isNullOrBlank()) {
+                                        if (isHotspotMode) {
+                                            "Share invite code ${conversation.inviteCode} so Hotspot peers can join this group."
+                                        } else {
+                                            "Share invite code ${conversation.inviteCode} so Wi-Fi Guests can join this group."
+                                        }
+                                    } else if (isHotspotMode) {
+                                        "Send a message, photo, video, voice note, or file directly over Hotspot."
+                                    } else {
+                                        "Send a message, photo, video, voice note, or file over Wi-Fi."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SecondaryText,
+                                )
                             }
                         }
-                    },
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (hasOlder) {
+                            item(key = "load_older_header") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { messageLimit += 50 },
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, BorderSlate),
+                                    ) {
+                                        Text("Load older messages", color = ElectricBlue)
+                                    }
+                                }
+                            }
+                        }
+
+                        itemsIndexed(visibleMessages, key = { _, msg -> msg.id }) { index, msg ->
+                            val prev = visibleMessages.getOrNull(index - 1)
+                            val showDateHeader = prev == null || !isSameCalendarDay(prev.createdAtMs, msg.createdAtMs)
+                            val next = visibleMessages.getOrNull(index + 1)
+                            val sameSenderAsNext = next != null &&
+                                next.senderId == msg.senderId &&
+                                next.messageType != ChatMessageType.SYSTEM &&
+                                msg.messageType != ChatMessageType.SYSTEM
+
+                            if (showDateHeader) {
+                                DateSeparatorChip(timestampMs = msg.createdAtMs)
+                            }
+
+                            val transfer = msg.primaryAttachment?.id?.let { attachmentTransfers[it] }
+                                ?: attachmentTransfers[msg.clientMsgId]
+
+                            MessageBubbleRow(
+                                message = msg,
+                                isGroupedWithNext = sameSenderAsNext,
+                                isHighlighted = highlightedMessageId == msg.id,
+                                isSelected = msg.id in selectedIds,
+                                selectionMode = selectionMode,
+                                searchHighlight = if (searchOpen) searchQuery else "",
+                                showSenderName = isGroup,
+                                chatPreferences = chatPreferences,
+                                viewerPeerId = viewerPeerId,
+                                attachmentTransfer = transfer,
+                                onCancelAttachmentTransfer = onCancelAttachmentTransfer,
+                                onRetryAttachmentDownload = onRetryAttachmentDownload,
+                                onRetryFailedMessage = onRetryFailedMessage,
+                                onTapTopic = { topic -> if (isGroup) selectedTopic = topic },
+                                onQuickReply = {
+                                    editingTarget = null
+                                    replyTarget = msg
+                                    emojiTrayOpen = false
+                                    composerFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                },
+                                onToggleSelect = {
+                                    selectedIds = if (msg.id in selectedIds) selectedIds - msg.id else selectedIds + msg.id
+                                },
+                                onOpenActions = { actionTargetMessage = msg },
+                                onJumpToReply = { replyId -> jumpToMessage(replyId) },
+                                onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
+                                onOpenPhoto = { att ->
+                                    if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                                    else galleryAttachment = att
+                                },
+                                onOpenVideo = { att ->
+                                    if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                                    else videoAttachment = att
+                                },
+                                onOpenViewOnce = { att ->
+                                    if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                                    else viewOnceAttachment = att
+                                },
+                                onOpenDocument = { att ->
+                                    if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                                    else onOpenOwnedMedia(att.localFilePath, att.mimeType, att.fileName)
+                                },
+                                onSaveAttachment = { att ->
+                                    if (att.localFilePath.isBlank()) {
+                                        onRetryAttachmentDownload(att)
+                                    } else {
+                                        pendingSaveAttachment = att
+                                        saveFileLauncher.launch(att.fileName)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    enter = scaleIn(spring(stiffness = Spring.StiffnessMedium)) + fadeIn(),
+                    exit = scaleOut(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Scroll to latest", tint = ElectricBlue)
+                    Surface(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape),
+                        shape = CircleShape,
+                        color = MidnightElevatedSurface,
+                        border = BorderStroke(1.dp, BorderSlate),
+                        shadowElevation = 4.dp,
+                        onClick = {
+                            coroutineScope.launch {
+                                if (visibleMessages.isNotEmpty()) {
+                                    listState.animateScrollToItem(visibleMessages.size - 1)
+                                }
+                            }
+                        },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Scroll to latest", tint = ElectricBlue)
+                        }
                     }
                 }
             }
@@ -1084,6 +1157,7 @@ fun ConversationScreen(
     actionTargetMessage?.let { target ->
         MessageActionSheetDialog(
             message = target,
+            viewerPeerId = viewerPeerId,
             onDismiss = { actionTargetMessage = null },
             onReact = { emoji -> onToggleReaction(target.id, emoji) },
             onReply = {
@@ -1121,6 +1195,8 @@ fun ConversationScreen(
         TelegramAttachBottomSheet(
             hasDraftText = composerText.isNotBlank(),
             autoDeleteSeconds = conversation.autoDeleteSeconds,
+            isHotspotMode = isHotspotMode,
+            isHotspotGuest = isHotspotGuest,
             onDismiss = { showAttachPickerDialog = false },
             onPickMedia = {
                 mediaPickerLauncher.launch(
@@ -1336,6 +1412,9 @@ fun ConversationScreen(
             participants = activeParticipants,
             knownGuests = knownGuestPeers,
             availableTopics = availableTopics,
+            viewerPeerId = viewerPeerId,
+            isHotspotMode = isHotspotMode,
+            isHotspotGuest = isHotspotGuest,
             onDismiss = { showProfileSheet = false },
             onOpenSearch = { searchOpen = true },
             onToggleMute = onToggleMute,
@@ -1351,12 +1430,25 @@ fun ConversationScreen(
             onSetMemberMuted = onSetMemberMuted,
             onRemoveMember = onRemoveMember,
             onFilterTopic = { topic -> selectedTopic = topic },
-            onOpenPhoto = { att -> galleryAttachment = att },
-            onOpenVideo = { att -> videoAttachment = att },
-            onOpenDocument = { att -> onOpenOwnedMedia(att.localFilePath, att.mimeType, att.fileName) },
+            onOpenPhoto = { att ->
+                if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                else galleryAttachment = att
+            },
+            onOpenVideo = { att ->
+                if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                else videoAttachment = att
+            },
+            onOpenDocument = { att ->
+                if (att.localFilePath.isBlank()) onRetryAttachmentDownload(att)
+                else onOpenOwnedMedia(att.localFilePath, att.mimeType, att.fileName)
+            },
             onSaveAttachment = { att ->
-                pendingSaveAttachment = att
-                saveFileLauncher.launch(att.fileName)
+                if (att.localFilePath.isBlank()) {
+                    onRetryAttachmentDownload(att)
+                } else {
+                    pendingSaveAttachment = att
+                    saveFileLauncher.launch(att.fileName)
+                }
             },
             onJumpToMessage = { msgId -> jumpToMessage(msgId) },
             onDeleteConversation = onDeleteConversation,
